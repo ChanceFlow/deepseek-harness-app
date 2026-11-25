@@ -33,8 +33,10 @@ owns the diagnostics capability around it.
   records beside it. `processExitReasonName` names every
   `ApplicationExitInfo` constant Android 16 defines and keeps an unknown
   number as `reason-<n>`. `isAbnormalExit` treats exit-self, user-requested,
-  user-stopped, package-state-change and package-updated as deliberate; every
-  other reason is abnormal. `exitReasonLevel` maps low-memory, signaled and
+  user-stopped, package-state-change and package-updated as deliberate, and so
+  is a task removal the user performed — `other` (13) carrying `SwipeUpClean`,
+  which the platform reports instead of user-stopped; every other reason is
+  abnormal. `exitReasonLevel` maps low-memory, signaled and
   other to warning; crash-native, ANR and initialization-failure to fatal; the
   rest to error.
 - **At most one entry per launch.** [main.dart](../../../../flutter/app/lib/main.dart)

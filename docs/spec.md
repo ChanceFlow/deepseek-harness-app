@@ -237,6 +237,11 @@ forwarded set is an open host allowlist
   and the session-model observers are notified. The reference web client
   refreshes its catalog on `llm/models-updated` and `credentials/record-updated`
   (`packages/client/ui-model-selection/src/client/service.ts:55,57`).
+  The catalog is read once per connection generation and a read in flight is
+  shared by every asker, so a control baseline naming `modelSelection` for many
+  sessions costs one exchange; a session with no model observer starts no read
+  at all, and a read that was in flight when the catalog was dropped neither
+  refills the dropped cache nor answers an asker that needs the new surface.
 
 The remaining allowlisted names (`api-session/error`,
 `goal/activation-changed`, the `cordis/dynamic-*` and `cordis/inspect-*`
@@ -543,7 +548,10 @@ The surface is the host's page, not a Dart widget tree.
   `dsh/diagnostics` channel reads the platform's process-exit history on one
   background worker; Dart records the newest abnormal exit as a
   `process-exit:` entry at warning, error or fatal by reason, and skips
-  deliberate stops and any exit at or before the newest recorded one. The
+  deliberate stops — exit-self, user-requested, user-stopped, a package
+  state change or update, and the user swiping the task out of Recents, which
+  the platform reports as `REASON_OTHER` carrying `SwipeUpClean` — and any
+  exit at or before the newest recorded one. The
   history lists every process in the package — including the WebView
   sandboxed renderer, whose routine teardown is not the app's death — so each
   record carries `isOwnProcess` and only the app's own main process is
@@ -553,6 +561,16 @@ The surface is the host's page, not a Dart widget tree.
   bounded head — decompresses a gzipped stream, caps the answer at 64 KiB
   with a truncation marker, and rejects a binary native tombstone rather than
   storing it. Below API 30 there is no history, so a launch records nothing.
+- **Roster reads and reconnects are one at a time.** The adapter shares the
+  `session/list` read in flight, so the generation's resync, a foreground
+  return, a `turn/end` and a workspace increment collapse into one
+  multi-megabyte exchange instead of one transfer each. The shell re-syncs
+  only a `resumed` it earned by leaving the foreground: a launch's initial
+  `resumed` and an `inactive` → `resumed` flicker are covered by the
+  connection's own post-connect resync. One network-availability hint
+  reconnects every enabled host, and further hints inside two seconds are
+  that same settling network rather than a new loss, so they are dropped
+  instead of tearing down a generation dialing its handshake.
 - **The previous run's last operations ride on its exit record.** The
   collector keeps a 32-line chronological operation ring — `rpc <path>
   resp=<bytes>B <ms>ms` for an exchange of at least 256 KiB or 250 ms, `mux

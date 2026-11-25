@@ -140,17 +140,34 @@ String processExitReasonName(int reason) => switch (reason) {
   _ => 'reason-$reason',
 };
 
+/// The description Android attaches when the user swipes the app out of
+/// Recents. The system's task-removal path reports it as `REASON_OTHER`
+/// rather than as user-stopped, so the reason alone cannot classify it.
+const String kSwipeUpCleanDescription = 'SwipeUpClean';
+
 /// Whether [exit] is a death the user or the system did not ask for.
 ///
 /// Exit-self (1), user-requested (10), user-stopped (11),
 /// package-state-change (15) and package-updated (16) are deliberate: the app,
 /// the user, or an install/update ended the process, so recording them would
-/// fill the log with expected shutdowns. Every other reason — a crash, a
-/// low-memory kill, an ANR, a native crash — is abnormal and worth a record.
+/// fill the log with expected shutdowns. A task removal the user performed
+/// arrives as other (13) with [kSwipeUpCleanDescription] and is deliberate for
+/// the same reason — the user ended it, and the foreground service goes with
+/// the task. Every other reason — a crash, a low-memory kill, an ANR, a native
+/// crash, any other other-exit — is abnormal and worth a record.
 bool isAbnormalExit(ProcessExitReason exit) => switch (exit.reason) {
   1 || 10 || 11 || 15 || 16 => false,
+  13 => !_isSwipeUpClean(exit),
   _ => true,
 };
+
+/// Whether [exit] describes the user swiping the task out of Recents.
+///
+/// The comparison ignores case and surrounding whitespace: the token is the
+/// platform's description, and an OEM build may re-case it.
+bool _isSwipeUpClean(ProcessExitReason exit) =>
+    exit.description?.trim().toLowerCase() ==
+    kSwipeUpCleanDescription.toLowerCase();
 
 /// The log level for a recorded exit.
 ///

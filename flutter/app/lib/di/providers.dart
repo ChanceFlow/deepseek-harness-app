@@ -24,6 +24,7 @@ import 'package:app/config.dart';
 import 'connection_diagnostics.dart';
 import 'dsh_reachability.dart';
 import 'http_engine.dart';
+import 'resume_sync_gate.dart';
 
 import 'package:domain/model/backend.dart';
 import 'package:domain/model/connection_state.dart';
@@ -361,14 +362,19 @@ final networkReconnectProvider = Provider<NetworkReconnectBinder>((ref) {
 /// foreground re-checks connection health (reconnecting if dead) and re-polls
 /// the session and workspace rosters so changes made from Web or other clients
 /// while the phone was backgrounded immediately converge.
+///
+/// Only a `resumed` the app earned by leaving the foreground syncs: Flutter
+/// reports `resumed` again for an `inactive` → `resumed` flicker and at
+/// launch, and a connection that just reached `connected` has already run its
+/// own resync. Each extra sync pulled and decoded the whole roster while the
+/// previous one was still in flight.
 final appResumeSyncProvider = Provider<void>((ref) {
+  final gate = ResumeSyncGate();
   final lifecycleSub = ref.watch(appLifecycleChangesProvider).listen((state) {
     // Recorded before the resume logic: the transition itself is the evidence,
     // including transitions into background where an ANR can begin.
     ErrorLogCollector.instance.addOperation('app lifecycle ${state.name}');
-    if (state != AppLifecycleState.resumed) {
-      return;
-    }
+    if (!gate.shouldSync(state)) return;
     final connections = ref.read(allBackendConnectionsProvider);
     final registry = ref.read(backendRegistryStateProvider).value;
     if (registry == null) return;

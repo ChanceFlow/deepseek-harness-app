@@ -23,10 +23,11 @@ void main() {
     bool hasTrace = false,
     bool isOwnProcess = true,
     String processName = 'com.deepseek.harness.app',
+    String? description,
   }) => ProcessExitReason(
     timestamp: at ?? DateTime.utc(2026, 11, 12, 9),
     reason: reason,
-    description: null,
+    description: description,
     importance: 400,
     status: 0,
     processName: processName,
@@ -86,6 +87,29 @@ void main() {
       for (final int reason in <int>[0, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14]) {
         expect(isAbnormalExit(exit(reason)), isTrue, reason: '$reason');
       }
+    });
+
+    test('treats a swipe out of Recents as deliberate', () {
+      // The platform reports a task removal as `REASON_OTHER` carrying this
+      // description, so the reason alone cannot classify it.
+      expect(
+        isAbnormalExit(exit(13, description: kSwipeUpCleanDescription)),
+        isFalse,
+      );
+      expect(
+        isAbnormalExit(exit(13, description: '  swipeupclean ')),
+        isFalse,
+        reason: 'the token survives an OEM re-casing',
+      );
+    });
+
+    test('keeps any other other-exit abnormal', () {
+      expect(
+        isAbnormalExit(exit(13)),
+        isTrue,
+        reason: 'no description is no evidence of a task removal',
+      );
+      expect(isAbnormalExit(exit(13, description: 'restart')), isTrue);
     });
   });
 
@@ -222,6 +246,26 @@ void main() {
       ];
 
       expect(newestUnreportedExit(reasons, const [])?.timestamp, late);
+    });
+
+    test('ignores a swipe out of Recents that follows a crash', () {
+      // The field report's shape, reversed: the task removal is newer than the
+      // native crash. The swipe is deliberate, so it must not shadow the death
+      // that precedes it.
+      final ProcessExitReason crash = exit(
+        5,
+        at: DateTime.utc(2026, 11, 25, 10, 59, 16),
+      );
+      final ProcessExitReason swipe = exit(
+        13,
+        at: DateTime.utc(2026, 11, 25, 10, 59, 40),
+        description: kSwipeUpCleanDescription,
+      );
+
+      expect(
+        newestUnreportedExit(<ProcessExitReason>[swipe, crash], const []),
+        same(crash),
+      );
     });
 
     test('ignores a newer WebView sandboxed-process exit', () {
