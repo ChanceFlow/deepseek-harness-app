@@ -22,7 +22,11 @@ dependencies:
   harness_adapter: ^0.1.0
   dev: ^0.1.0
   flutter_riverpod: ^3.4.2
-  cronet_http: ^1.9.0
+  # 1.10.2 is the first release that frees the per-request Cronet JNI global
+  # references (1.10.0 stopped one per response chunk, 1.10.2 releases the
+  # request itself on completion): 1.9.0 leaks them until GC and aborts the
+  # process on the ~51k global-reference limit under a reconnect storm.
+  cronet_http: ^1.10.2
   http: ^1.5.0 # direct: di engine factory types http.Client (also via cronet_http/network)
   path_provider: ^2.1.5
   flutter_local_notifications: ^19.0.0

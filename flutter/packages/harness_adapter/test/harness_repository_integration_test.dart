@@ -1543,6 +1543,33 @@ class _DiagnosticTestConnectionManager extends DshConnectionManager {
 }
 
 void main() {
+  /// One `session/control` baseline whose block for each of [ids] names a
+  /// `modelSelection`, the shape a warm host's baseline carries for every
+  /// session it knows.
+  ServerRequest modelSelectionBaseline(List<String> ids) => ServerRequest(
+    rpcId: 'session-control',
+    method: 'session/control',
+    payload: <String, Object?>{
+      'type': 'baseline',
+      'value': <String, Object?>{
+        'projections': <String, Object?>{
+          for (final String id in ids)
+            id: <String, Object?>{
+              'asOfSeq': 1,
+              'values': <String, Object?>{
+                'modelSelection': <String, Object?>{
+                  'next': <String, Object?>{
+                    'provider': 'anthropic',
+                    'model': 'claude-3-7-sonnet',
+                  },
+                },
+              },
+            },
+        },
+      },
+    },
+  );
+
   test(
     'fake host rejects an RPC method the registry does not declare',
     () async {
@@ -1775,6 +1802,133 @@ void main() {
         reason: '$event must invalidate the cached model catalog',
       );
     }
+  });
+
+  test('a baseline naming modelSelection for unobserved sessions fetches no '
+      'catalog', () async {
+    // The WebView shell holds no session model stream at all, while every
+    // warm session's baseline block carries `modelSelection`. Reading the
+    // catalog for listeners that do not exist turned one control baseline
+    // into one exchange per session, all in flight at once.
+    final rpc = HarnessFakeRpc();
+    final socket = ReconnectableHarnessSocket();
+    await resyncFixture(rpc, socket);
+    await pumpEventQueue();
+
+    socket.emitMuxFrame(modelSelectionBaseline(<String>['s1', 's2', 's3']));
+    await pumpEventQueue();
+
+    expect(rpc.callCountFor(DshRpcEndpoints.sessionModelCatalog), 0);
+  });
+
+  test('one invalidated catalog serves every observed session once', () async {
+    final rpc = HarnessFakeRpc();
+    final socket = ReconnectableHarnessSocket();
+    final repository = await resyncFixture(rpc, socket);
+    await pumpEventQueue();
+
+    final subs = <StreamSubscription<SessionModels?>>[
+      for (final String id in <String>['s1', 's2', 's3'])
+        repository.observeSessionModels(id).listen((_) {}),
+    ];
+    await pumpEventQueue();
+    // The first observer read the catalog; the two after it reused it.
+    expect(rpc.callCountFor(DshRpcEndpoints.sessionModelCatalog), 1);
+
+    socket.emitMuxFrame(
+      ServerRequest(
+        rpcId: 'remote-events',
+        method: 'item',
+        payload: <String, Object?>{
+          'type': 'emit',
+          'event': 'llm/models-updated',
+          'args': <Object?>[],
+        },
+      ),
+    );
+    await pumpEventQueue();
+
+    // The invalidation re-resolves three streams, and they share one read.
+    expect(
+      rpc.callCountFor(DshRpcEndpoints.sessionModelCatalog),
+      2,
+      reason: 'an invalidation reads the catalog once for every observer',
+    );
+
+    for (final sub in subs) {
+      await sub.cancel();
+    }
+  });
+
+  test(
+    'an asker after a catalog drop does not join the read it discarded',
+    () async {
+      // The drop exists because the host's model surface moved. A read started
+      // before it answers with the surface the drop replaced, so sharing that
+      // read would publish the stale catalog the event was meant to retire.
+      final rpc = HarnessFakeRpc();
+      final socket = ReconnectableHarnessSocket();
+      final repository = await resyncFixture(rpc, socket);
+      await pumpEventQueue();
+
+      final firstHeld = Completer<void>();
+      final secondHeld = Completer<void>();
+      rpc.gateResponses(DshRpcEndpoints.sessionModelCatalog, firstHeld.future);
+      final beforeDrop = repository.loadModels('session-1');
+      await pumpEventQueue();
+      expect(rpc.callCountFor(DshRpcEndpoints.sessionModelCatalog), 1);
+
+      // The deployment's model surface moves while that read is still out.
+      socket.emitMuxFrame(
+        ServerRequest(
+          rpcId: 'remote-events',
+          method: 'item',
+          payload: <String, Object?>{
+            'type': 'emit',
+            'event': 'llm/models-updated',
+            'args': <Object?>[],
+          },
+        ),
+      );
+      await pumpEventQueue();
+
+      rpc.gateResponses(DshRpcEndpoints.sessionModelCatalog, secondHeld.future);
+      final afterDrop = repository.loadModels('session-1');
+      await pumpEventQueue();
+      expect(
+        rpc.callCountFor(DshRpcEndpoints.sessionModelCatalog),
+        2,
+        reason: 'the read after the drop is its own exchange',
+      );
+
+      firstHeld.complete();
+      secondHeld.complete();
+      await Future.wait(<Future<SessionModels>>[beforeDrop, afterDrop]);
+    },
+  );
+
+  test('overlapping roster refreshes share one read', () async {
+    final rpc = HarnessFakeRpc();
+    final repository = await harnessRepository(rpc, ScriptedHarnessSocket());
+    await pumpEventQueue();
+    // Settle the connection's own resync first, so the baseline count below
+    // belongs to the refreshes this test starts.
+    await repository.refreshSessions();
+    final before = rpc.callCountFor(DshRpcEndpoints.sessionList);
+
+    final gate = Completer<void>();
+    rpc.gateResponses(DshRpcEndpoints.sessionList, gate.future);
+    final first = repository.refreshSessions();
+    final second = repository.refreshSessions();
+    await pumpEventQueue();
+    gate.complete();
+    await Future.wait(<Future<void>>[first, second]);
+
+    expect(
+      rpc.callCountFor(DshRpcEndpoints.sessionList),
+      before + 1,
+      reason: 'the second trigger joins the read already in flight',
+    );
   });
 
   test(

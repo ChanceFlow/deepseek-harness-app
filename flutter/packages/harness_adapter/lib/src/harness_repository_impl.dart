@@ -1140,6 +1140,21 @@ class HarnessRepositoryImpl implements ChatRepository {
   /// roster a surface cached is stale and must be re-pulled.
   final StateStream<int> _commandRosterEpoch = StateStream<int>(0);
   SessionModelsValueWire? _cachedModelCatalog;
+
+  /// The catalog read in flight, shared by every asker. A control baseline
+  /// carries `modelSelection` for every warm session, so without this one
+  /// baseline became one exchange per session, all in flight at once.
+  Future<SessionModelsValueWire>? _modelCatalogLoad;
+
+  /// The epoch the in-flight read belongs to. A read started before the catalog
+  /// was dropped answers with what the drop discarded, so an asker after the
+  /// drop starts a new read instead of joining that one.
+  int _modelCatalogLoadEpoch = 0;
+
+  /// Bumped whenever the cached catalog is dropped, so a read that was already
+  /// in flight cannot install the value the invalidation meant to discard.
+  int _modelCatalogEpoch = 0;
+
   final Map<String, StateStream<ModelSelection?>> _modelSelectionProjections =
       <String, StateStream<ModelSelection?>>{};
   final Map<String, StateStream<SessionModels?>> _sessionModelsStreams =
@@ -1151,32 +1166,72 @@ class HarnessRepositoryImpl implements ChatRepository {
         () => StateStream<ModelSelection?>(null),
       );
 
-  Future<SessionModelsValueWire> _loadModelCatalog({bool force = false}) async {
-    if (!force && _cachedModelCatalog != null) {
-      return _cachedModelCatalog!;
-    }
-    final result = await _call(
-      DshRpcEndpoints.sessionModelCatalog,
-      DshRpcEndpoints.sessionModelCatalog,
-      <String, Object?>{},
-      _shortCallTimeout,
-    ).valueOrThrow();
-    final wire = SessionModelsValueWire.fromJson(result);
-    _cachedModelCatalog = wire;
-    return wire;
+  /// Drops the cached catalog: the deployment's model surface moved, or a new
+  /// connection generation re-reads it.
+  void _invalidateModelCatalog() {
+    _cachedModelCatalog = null;
+    _modelCatalogEpoch++;
   }
 
+  /// The host's model catalog, read once and shared.
+  ///
+  /// The answer is cached for the whole connection generation, and a read that
+  /// is still in flight satisfies every later asker, so a burst of
+  /// `modelSelection` consumers costs one exchange. A read from before a
+  /// catalog drop is not shared with askers after it: those need the surface
+  /// the drop announced.
+  Future<SessionModelsValueWire> _loadModelCatalog() {
+    final cached = _cachedModelCatalog;
+    if (cached != null) return Future<SessionModelsValueWire>.value(cached);
+    final inFlight = _modelCatalogLoad;
+    if (inFlight != null && _modelCatalogLoadEpoch == _modelCatalogEpoch) {
+      return inFlight;
+    }
+    final epoch = _modelCatalogEpoch;
+    final load = _fetchModelCatalog(epoch);
+    _modelCatalogLoad = load;
+    _modelCatalogLoadEpoch = epoch;
+    return load;
+  }
+
+  Future<SessionModelsValueWire> _fetchModelCatalog(int epoch) async {
+    try {
+      final result = await _call(
+        DshRpcEndpoints.sessionModelCatalog,
+        DshRpcEndpoints.sessionModelCatalog,
+        <String, Object?>{},
+        _shortCallTimeout,
+      ).valueOrThrow();
+      final wire = SessionModelsValueWire.fromJson(result);
+      if (epoch == _modelCatalogEpoch) _cachedModelCatalog = wire;
+      return wire;
+    } finally {
+      // Only the read that still owns the slot may clear it; a newer read has
+      // already replaced it.
+      if (_modelCatalogLoadEpoch == epoch) _modelCatalogLoad = null;
+    }
+  }
+
+  /// Pushes the catalog onto [sessionId]'s model stream, or starts the shared
+  /// read when this client holds none yet.
+  ///
+  /// A session nobody observes costs nothing. The WebView shell renders the
+  /// host's page and holds no session model stream at all, while a control
+  /// baseline lists `modelSelection` for every warm session; asking the host
+  /// on behalf of listeners that do not exist turned one baseline into one
+  /// exchange per session.
   void _notifySessionModels(String sessionId) {
+    final stream = _sessionModelsStreams[sessionId];
+    if (stream == null) return;
     final catalog = _cachedModelCatalog;
     if (catalog != null) {
-      final selection = _modelSelectionStateFor(sessionId).value;
-      _sessionModelsStreams[sessionId]?.value = _toDomainSessionModels(
+      stream.value = _toDomainSessionModels(
         catalog,
-        selection: selection,
+        selection: _modelSelectionStateFor(sessionId).value,
       );
-    } else {
-      unawaited(_resolveSessionModels(sessionId));
+      return;
     }
+    unawaited(_resolveSessionModels(sessionId));
   }
 
   void _notifyModelCatalogChanged() {
@@ -1330,10 +1385,31 @@ class HarnessRepositoryImpl implements ChatRepository {
             .toList();
       });
 
+  /// The roster read in flight, shared by every caller that arrives meanwhile.
+  Future<void>? _sessionsRefresh;
+
+  /// Re-pulls the roster; overlapping calls share one read.
+  ///
+  /// Four paths ask for this independently — the connection generation's
+  /// resync, the foreground-return sync, a `turn/end` and a workspace
+  /// increment — and every pull is a multi-megabyte exchange whose decode runs
+  /// on the UI isolate. Sharing the read keeps a burst of triggers at one
+  /// transfer instead of one transfer per trigger.
   @override
-  Future<void> refreshSessions() async {
-    final current = await _loadSessions();
-    _sessions.value = current;
+  Future<void> refreshSessions() {
+    final inFlight = _sessionsRefresh;
+    if (inFlight != null) return inFlight;
+    final refresh = _refreshSessions();
+    _sessionsRefresh = refresh;
+    return refresh;
+  }
+
+  Future<void> _refreshSessions() async {
+    try {
+      _sessions.value = await _loadSessions();
+    } finally {
+      _sessionsRefresh = null;
+    }
   }
 
   @override
@@ -5052,7 +5128,7 @@ class HarnessRepositoryImpl implements ChatRepository {
         // retained list from the previous one must not block (or outlive) them.
         _projectionSeqs.clear();
         _inboxBySession.clear();
-        _cachedModelCatalog = null;
+        _invalidateModelCatalog();
         _commandRosterEpoch.value = _commandRosterEpoch.value + 1;
         _notifyModelCatalogChanged();
         // The only out-of-band prep left is the per-session window re-arm.
@@ -5953,7 +6029,7 @@ class HarnessRepositoryImpl implements ChatRepository {
         // (`packages/client/ui-model-selection/src/client/service.ts:55,57`);
         // `llm/adapters-updated`, `credentials/reference-updated` and
         // `settings/document-updated` are the same staleness class.
-        _cachedModelCatalog = null;
+        _invalidateModelCatalog();
         _notifyModelCatalogChanged();
         break;
       case 'approval/request':
