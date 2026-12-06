@@ -1,0 +1,27 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.deepseek.harness.webviewext'
+version = '0.1.0'
+
+android {
+  namespace "com.deepseek.harness.webviewext"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // The hooks ask Android for camera/microphone through the host ReactActivity's
+  // PermissionAwareActivity seam - the same one RNCWebChromeClient uses - so the
+  // module compiles against React Native's permission interfaces. The version is
+  // supplied by the React Native Gradle plugin (this is the dependency shape
+  // expo-modules-core and Expo's own module template use).
+  implementation 'com.facebook.react:react-android'
+}

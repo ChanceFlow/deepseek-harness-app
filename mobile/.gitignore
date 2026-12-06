@@ -9,8 +9,8 @@ coverage/
 # Generated native projects are owned by the Expo prebuild in Stage 3; they
 # are rebuilt from app.config.ts and the local config plugins, never edited in
 # place.
-android/
-ios/
+/android/
+/ios/
 
 # Local env / Metro cache
 .env.local
