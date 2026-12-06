@@ -65,8 +65,9 @@ internal class DshWebViewHooks(
   // installed wrapper cannot be read back; these maps remember it instead.
   private val wrappedSslClients: MutableMap<WebView, DshTrustedSslWebViewClient> = WeakHashMap()
   private val wrappedChromeClients: MutableMap<WebView, DshPermissionWebChromeClient> = WeakHashMap()
-  private val downloadListeners: MutableSet<WebView> =
-    Collections.newSetFromMap(WeakHashMap<WebView, Boolean>())
+  // One handler per WebView: it owns the listener instance and the blob bridge,
+  // and re-attaching must not create a second copy.
+  private val downloadHandlers: MutableMap<WebView, DshDownloads> = WeakHashMap()
 
   private val hierarchyListener = object : ViewGroup.OnHierarchyChangeListener {
     override fun onChildViewAdded(parent: View?, child: View?) {
@@ -117,7 +118,8 @@ internal class DshWebViewHooks(
     observedGroups.clear()
     wrappedSslClients.clear()
     wrappedChromeClients.clear()
-    downloadListeners.clear()
+    downloadHandlers.values.forEach { handler -> handler.detach() }
+    downloadHandlers.clear()
   }
 
   /** Walk the Activity's view tree on the main thread. Safe to call repeatedly. */
@@ -191,16 +193,18 @@ internal class DshWebViewHooks(
   }
 
   private fun installDownloadListener(webView: WebView) {
-    if (!downloadListeners.add(webView)) {
-      return
+    val handler = downloadHandlers.getOrPut(webView) {
+      DshDownloads(webView, permissions, listener::onDownloadEvent)
     }
-    webView.setDownloadListener(DshDownloads.listener(webView.context, listener::onDownloadEvent))
+    // Re-assert on every walk: react-native-webview installs its own listener
+    // when the view is created, and a recycled WebView would otherwise keep it.
+    handler.attach()
   }
 
   private fun forget(webView: WebView) {
     wrappedSslClients.remove(webView)
     wrappedChromeClients.remove(webView)
-    downloadListeners.remove(webView)
+    downloadHandlers.remove(webView)?.detach()
   }
 
   /**

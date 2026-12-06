@@ -15,6 +15,7 @@ import { requireOptionalNativeModule } from 'expo'
 import type {
   DshWebViewExtBridge,
   EventSubscription,
+  WebDownloadEvent,
   WebPermission,
   WebPermissionBlockedEvent,
   WebPermissionOutcome,
@@ -25,6 +26,10 @@ export const kDshWebViewExtModuleName = 'DshWebViewExt'
 
 /** The native event a permanently blocked permission arrives on. */
 export const kWebPermissionBlockedEvent = 'onWebPermissionBlocked'
+
+/** The native events a page download reports on. */
+export const kDownloadEnqueuedEvent = 'onDownloadEnqueued'
+export const kDownloadFailedEvent = 'onDownloadFailed'
 
 /** The page permissions the native module accepts. */
 const kWebPermissions: readonly WebPermission[] = ['microphone', 'camera']
@@ -188,6 +193,91 @@ export function subscribeWebPermissionBlocked(
   } catch {
     return () => undefined
   }
+}
+
+/** The download notifications a surface can observe. */
+export interface WebDownloadHandlers {
+  /** A download was handed to the platform's download manager. */
+  readonly onEnqueued?: (event: WebDownloadEvent) => void
+  /** A download failed; `location` carries the failure message. */
+  readonly onFailed?: (event: WebDownloadEvent) => void
+}
+
+/**
+ * Listen for the page's download events.
+ *
+ * Both handlers are optional: a caller that only surfaces failures registers
+ * one native listener. Payloads are validated before delivery, so a foreign or
+ * malformed native event is dropped instead of reaching the surface.
+ *
+ * @param handlers - the per-event callbacks.
+ * @returns an idempotent unsubscribe function; no-op when the bridge is absent.
+ */
+export function subscribeWebDownloadEvents(handlers: WebDownloadHandlers): () => void {
+  const bridge = getWebViewExtBridge()
+  if (bridge === null || typeof bridge.addListener !== 'function') return () => undefined
+  const unsubscribes: Array<() => void> = []
+
+  const listen = (
+    eventName: 'onDownloadEnqueued' | 'onDownloadFailed',
+    handler: ((event: WebDownloadEvent) => void) | undefined,
+  ): void => {
+    if (handler === undefined) return
+    try {
+      const subscription = bridge.addListener(eventName, (event) => {
+        const download = parseWebDownloadEvent(event)
+        if (download !== null) handler(download)
+      })
+      if (subscription === null || subscription === undefined) return
+      if (typeof subscription.remove !== 'function') return
+      let removed = false
+      unsubscribes.push(() => {
+        if (removed) return
+        removed = true
+        try {
+          subscription.remove()
+        } catch {
+          // Already released.
+        }
+      })
+    } catch {
+      // One failed registration must not take the other event down.
+    }
+  }
+
+  listen(kDownloadEnqueuedEvent, handlers.onEnqueued)
+  listen(kDownloadFailedEvent, handlers.onFailed)
+
+  let removed = false
+  return () => {
+    if (removed) return
+    removed = true
+    for (const unsubscribe of unsubscribes.splice(0, unsubscribes.length)) {
+      try {
+        unsubscribe()
+      } catch {
+        // Already released.
+      }
+    }
+  }
+}
+
+/**
+ * Decode one native download payload.
+ *
+ * @param payload - the raw event.
+ * @returns the validated event, or null for a malformed/foreign payload.
+ */
+function parseWebDownloadEvent(payload: unknown): WebDownloadEvent | null {
+  if (typeof payload !== 'object' || payload === null) return null
+  const record = payload as Record<string, unknown>
+  const url = record.url
+  const fileName = record.fileName
+  const location = record.location
+  if (typeof url !== 'string' || url === '') return null
+  if (typeof fileName !== 'string') return null
+  if (typeof location !== 'string') return null
+  return { url, fileName, location }
 }
 
 /**

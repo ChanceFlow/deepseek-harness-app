@@ -16,6 +16,7 @@ import {
   DshBridgeUnavailableError,
   KeepAliveUnsupportedError,
   type DshHostCoreBridge,
+  type DshWebViewExtBridge,
   type EventSubscription,
   type KeepAliveNotificationCopy,
   type NativeProcessExitReason,
@@ -26,6 +27,7 @@ import {
   type NotificationRequest,
   type TelemetryConfig,
   type TrustedWsEvent,
+  type WebDownloadEvent,
   type WebPermissionOutcome,
   type WorkNotificationPost,
   type WorkNotificationRequest,
@@ -75,6 +77,7 @@ import {
   resetWebViewExtBridgeForTesting,
   setTrustedHosts,
   setWebViewExtBridgeForTesting,
+  subscribeWebDownloadEvents,
   subscribeWebPermissionBlocked,
 } from '../../platform/webview-ext'
 import { exitReason } from '../domain/fixtures'
@@ -1112,27 +1115,25 @@ describe('native WebView extensions', () => {
 
   it('subscribes to the native blocked-permission event', () => {
     const remove = vi.fn<() => void>()
-    const emitter = {
-      fn: null as ((event: { resource: 'microphone' | 'camera' }) => void) | null,
-    }
+    const emitter = { fn: null as ((payload: unknown) => void) | null }
     setWebViewExtBridgeForTesting({
       setTrustedHosts: async () => undefined,
       requestWebPermissions: async () => 'granted',
       attachWebViewHooks: async () => undefined,
-      addListener: (
-        eventName: 'onWebPermissionBlocked',
-        listener: (event: { resource: 'microphone' | 'camera' }) => void,
+      addListener: ((
+        eventName: string,
+        listener: (payload: unknown) => void,
       ) => {
         expect(eventName).toBe('onWebPermissionBlocked')
         emitter.fn = listener
         return { remove }
-      },
+      }) as DshWebViewExtBridge['addListener'],
     })
     const blocked: string[] = []
     const unsubscribe = subscribeWebPermissionBlocked((resource) => blocked.push(resource))
     emitter.fn?.({ resource: 'microphone' })
     emitter.fn?.({ resource: 'camera' })
-    emitter.fn?.({ resource: 'location' } as never)
+    emitter.fn?.({ resource: 'location' })
     expect(blocked).toEqual(['microphone', 'camera'])
     unsubscribe()
     unsubscribe()
@@ -1147,5 +1148,93 @@ describe('native WebView extensions', () => {
     expect(isWebPermission('camera')).toBe(true)
     expect(isWebPermission('android.permission.RECORD_AUDIO')).toBe(false)
     expect(isWebPermission(4)).toBe(false)
+  })
+})
+
+describe('native WebView downloads', () => {
+  /** Install a bridge whose addListener captures every event registration. */
+  function installWebViewBridge() {
+    const listeners = new Map<string, (payload: unknown) => void>()
+    const removes: Array<ReturnType<typeof vi.fn<() => void>>> = []
+    const addListener = vi.fn<
+      (eventName: string, listener: (payload: unknown) => void) => { remove: () => void }
+    >((eventName, listener) => {
+      listeners.set(eventName, listener)
+      const remove = vi.fn<() => void>()
+      removes.push(remove)
+      return { remove }
+    })
+    setWebViewExtBridgeForTesting({
+      setTrustedHosts: async () => undefined,
+      requestWebPermissions: async () => 'granted',
+      attachWebViewHooks: async () => undefined,
+      addListener,
+    })
+    return { listeners, removes, addListener }
+  }
+
+  it('delivers both download events after validating their payloads', () => {
+    const { listeners, removes } = installWebViewBridge()
+    const enqueued: WebDownloadEvent[] = []
+    const failed: WebDownloadEvent[] = []
+    const unsubscribe = subscribeWebDownloadEvents({
+      onEnqueued: (event) => enqueued.push(event),
+      onFailed: (event) => failed.push(event),
+    })
+    expect([...listeners.keys()]).toEqual(['onDownloadEnqueued', 'onDownloadFailed'])
+
+    const queued = {
+      url: 'blob:http://127.0.0.1:3080/abc',
+      fileName: 'report.pdf',
+      location: '/storage/emulated/0/Download/report.pdf',
+    }
+    listeners.get('onDownloadEnqueued')?.(queued)
+    listeners.get('onDownloadEnqueued')?.({ url: 'https://host/file' })
+    listeners.get('onDownloadEnqueued')?.(null)
+    listeners.get('onDownloadEnqueued')?.('garbage')
+
+    const failure = {
+      url: 'https://host/file.zip',
+      fileName: 'file.zip',
+      location: 'No space left on device',
+    }
+    listeners.get('onDownloadFailed')?.(failure)
+    listeners.get('onDownloadFailed')?.({ url: '', fileName: 'x', location: 'y' })
+
+    expect(enqueued).toEqual([queued])
+    expect(failed).toEqual([failure])
+
+    unsubscribe()
+    unsubscribe()
+    expect(removes[0]).toHaveBeenCalledTimes(1)
+    expect(removes[1]).toHaveBeenCalledTimes(1)
+  })
+
+  it('registers only the handler the caller asked for', () => {
+    const { listeners, addListener } = installWebViewBridge()
+    const enqueued: WebDownloadEvent[] = []
+    const unsubscribe = subscribeWebDownloadEvents({
+      onEnqueued: (event) => enqueued.push(event),
+    })
+    expect(addListener).toHaveBeenCalledTimes(1)
+    expect(addListener).toHaveBeenCalledWith('onDownloadEnqueued', expect.any(Function))
+    expect(listeners.has('onDownloadFailed')).toBe(false)
+    unsubscribe()
+  })
+
+  it('registers nothing when no handler is supplied', () => {
+    const { addListener } = installWebViewBridge()
+    const unsubscribe = subscribeWebDownloadEvents({})
+    expect(addListener).not.toHaveBeenCalled()
+    expect(() => unsubscribe()).not.toThrow()
+  })
+
+  it('is a no-op when the native module is absent', () => {
+    setWebViewExtBridgeForTesting(null)
+    const unsubscribe = subscribeWebDownloadEvents({
+      onEnqueued: () => undefined,
+      onFailed: () => undefined,
+    })
+    expect(() => unsubscribe()).not.toThrow()
   })
 })

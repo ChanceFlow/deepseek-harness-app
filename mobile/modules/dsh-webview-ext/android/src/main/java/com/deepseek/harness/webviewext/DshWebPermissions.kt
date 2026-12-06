@@ -71,6 +71,18 @@ internal class DshWebPermissions(
   }
 
   /**
+   * Ask for the legacy public-Downloads write grant on API 28 and below.
+   *
+   * The JS contract stays microphone/camera only; this entry point exists so
+   * [DshDownloads] can write into the shared Downloads directory through the
+   * same serialized, `permanentlyDenied`-aware queue as every other permission,
+   * instead of firing an unmanaged request.
+   */
+  fun requestStorageWrite(callback: (Outcome) -> Unit) {
+    request(listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), callback)
+  }
+
+  /**
    * The listener handed to `PermissionAwareActivity` for the ask in flight.
    *
    * `true` tells the host Activity the result was consumed, which also drops
