@@ -101,6 +101,16 @@ export interface WebPermissionBlockedEvent {
   readonly resource: WebPermission
 }
 
+/** Payload of the native `onDownloadEnqueued` and `onDownloadFailed` events. */
+export interface WebDownloadEvent {
+  /** The URL the page asked to download. */
+  readonly url: string
+  /** The destination file name the native side chose. */
+  readonly fileName: string
+  /** The human-readable destination, or the failure message for `onDownloadFailed`. */
+  readonly location: string
+}
+
 /** One HTTP request executed by the native per-host trusted TLS client. */
 export interface TrustedFetchRequest {
   readonly url: string
@@ -369,5 +379,10 @@ export interface DshWebViewExtBridge {
   addListener(
     eventName: 'onWebPermissionBlocked',
     listener: (event: WebPermissionBlockedEvent) => void,
+  ): EventSubscription | null | undefined
+  /** Native event: a download was enqueued or failed. */
+  addListener(
+    eventName: 'onDownloadEnqueued' | 'onDownloadFailed',
+    listener: (event: WebDownloadEvent) => void,
   ): EventSubscription | null | undefined
 }

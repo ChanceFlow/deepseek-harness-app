@@ -78,8 +78,9 @@ def rel(path: Path) -> str:
 
 
 def string_entries(block: str) -> set[str]:
-    """The single-quoted string literals in a TypeScript array block."""
-    return set(re.findall(r"'([^']*)'", block))
+    """The single-quoted string literals in a TypeScript array block (comments ignored)."""
+    stripped = re.sub(r"//.*", "", block)
+    return set(re.findall(r"'([^']*)'", stripped))
 
 
 def check_plugin(violations: list[str]) -> None:

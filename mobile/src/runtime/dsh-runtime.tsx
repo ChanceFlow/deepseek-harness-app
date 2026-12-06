@@ -67,6 +67,7 @@ import {
 } from '../state'
 import { ResumeSyncGate, type AppLifecycleKind } from '../domain'
 import { bootstrapDshRuntime } from './boot'
+import { installWebDownloadDiagnostics } from './download-diagnostics'
 import {
   BackendRuntime,
   summarizeBackendActivity,
@@ -631,6 +632,13 @@ function LiveRuntimeProvider({ children }: { readonly children: ReactNode }): Re
     return () => {
       unsubscribe()
     }
+  }, [ready])
+
+  // Page downloads: note each enqueue in the diagnostic trail and record a
+  // failure as a warning. The URL is never logged — it can carry a credential.
+  useEffect(() => {
+    if (!ready) return
+    return installWebDownloadDiagnostics()
   }, [ready])
 
   /** Clear the microphone banner when the OS now says the ask would pass. */

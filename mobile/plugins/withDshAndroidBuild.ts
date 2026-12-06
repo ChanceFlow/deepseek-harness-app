@@ -72,6 +72,12 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.RECORD_AUDIO',
   'android.permission.MODIFY_AUDIO_SETTINGS',
   'android.permission.CAMERA',
+  // Android 13+ replaced the blanket storage grant with per-type media reads;
+  // without these, App Settings shows no file/media entry at all and some OEM
+  // ROMs refuse file access even for files the app already owns.
+  'android.permission.READ_MEDIA_IMAGES',
+  'android.permission.READ_MEDIA_VIDEO',
+  'android.permission.READ_MEDIA_AUDIO',
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.VIBRATE',
   'android.permission.ACCESS_NETWORK_STATE',
@@ -86,10 +92,11 @@ const REQUIRED_PERMISSIONS = [
  * Template permissions the contract does not grant.
  *
  * These are blocked with `tools:node="remove"` rather than merely deleted, so a
- * transitive library manifest cannot add them back to the merged APK.
+ * transitive library manifest cannot add them back to the merged APK. The
+ * legacy storage pair is deliberately absent: the page's downloads need it on
+ * API 32 and below, and the manifest transform caps each entry instead.
  */
 const BLOCKED_PERMISSIONS = [
-  'android.permission.READ_EXTERNAL_STORAGE',
   // Declared by the React Native template for dev overlays; the shell draws its
   // own chrome and the Flutter contract never held it.
   'android.permission.SYSTEM_ALERT_WINDOW',
@@ -460,6 +467,30 @@ const withDshMainApplication: ConfigPlugin = (config) =>
   })
 
 /**
+ * Ensure one permission exists with a `maxSdkVersion` cap that survives a
+ * library manifest declaring the same permission without the cap.
+ * @param manifest - the manifest being transformed.
+ * @param permission - fully-qualified permission name.
+ * @param maxSdkVersion - highest API level the grant is declared for.
+ */
+function setPermissionMaxSdkVersion(
+  manifest: AndroidConfig.Manifest.AndroidManifest,
+  permission: string,
+  maxSdkVersion: string,
+): void {
+  AndroidConfig.Permissions.ensurePermission(manifest, permission)
+  const entry = (manifest.manifest['uses-permission'] ?? []).find(
+    (candidate) => candidate.$['android:name'] === permission,
+  )
+  if (entry === undefined) {
+    return
+  }
+  const attributes = entry.$ as Record<string, string>
+  attributes['android:maxSdkVersion'] = maxSdkVersion
+  attributes['tools:replace'] = 'android:maxSdkVersion'
+}
+
+/**
  * Declare the manifest contract: permissions, features, activity behaviour, and
  * the network security config that scopes cleartext to loopback/emulator.
  * @param config - exported config.
@@ -473,26 +504,19 @@ const withDshAndroidManifest: ConfigPlugin = (config) =>
     AndroidConfig.Manifest.ensureToolsAvailable(manifest)
     AndroidConfig.Permissions.removePermissions(manifest, [
       ...BLOCKED_PERMISSIONS,
+      'android.permission.READ_EXTERNAL_STORAGE',
       'android.permission.WRITE_EXTERNAL_STORAGE',
     ])
     AndroidConfig.Permissions.addBlockedPermissions(manifest, [...BLOCKED_PERMISSIONS])
     AndroidConfig.Permissions.ensurePermissions(manifest, [...REQUIRED_PERMISSIONS])
 
-    // The legacy storage grant: public Downloads on API 28 and below only.
-    // `tools:replace` keeps the maxSdkVersion when a library manifest also
-    // declares the permission.
-    AndroidConfig.Permissions.ensurePermission(
-      manifest,
-      'android.permission.WRITE_EXTERNAL_STORAGE',
-    )
-    const storagePermission = (manifestRoot['uses-permission'] ?? []).find(
-      (entry) => entry.$['android:name'] === 'android.permission.WRITE_EXTERNAL_STORAGE',
-    )
-    if (storagePermission !== undefined) {
-      const storageAttributes = storagePermission.$ as Record<string, string>
-      storageAttributes['android:maxSdkVersion'] = '28'
-      storageAttributes['tools:replace'] = 'android:maxSdkVersion'
-    }
+    // The legacy storage pair is capped, not blocked: a page download on
+    // Android 10-12 asks for the read half only to make App Settings show
+    // "Files and media", and Android 9 and below needs the write half to reach
+    // the public Downloads directory. `tools:replace` keeps each cap when a
+    // library manifest declares the same permission without one.
+    setPermissionMaxSdkVersion(manifest, 'android.permission.READ_EXTERNAL_STORAGE', '32')
+    setPermissionMaxSdkVersion(manifest, 'android.permission.WRITE_EXTERNAL_STORAGE', '28')
 
     const features = (manifestRoot['uses-feature'] ??= [])
     for (const feature of OPTIONAL_FEATURES) {
