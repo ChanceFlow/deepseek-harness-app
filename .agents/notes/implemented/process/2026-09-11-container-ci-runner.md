@@ -36,7 +36,7 @@ while `flutter` and `java` were absent.
   the host runner's `runner.envs`. Host labels stay for the mirror jobs, which
   need only git, python3 and curl.
 - **The image is built from upstream releases, not from the machine**
-  ([docker/flutter-android.Dockerfile](../../../../docker/flutter-android.Dockerfile)):
+  ([docker/rn-android.Dockerfile](../../../../docker/rn-android.Dockerfile)):
   OpenJDK 17 in a stage, the Android SDK via Google's command-line tools, Flutter
   from the pinned upstream tarball. The only host input is a git archive of the
   committed `flutter/` tree, and the Android stage derives from the JDK stage

@@ -1,0 +1,9 @@
+{
+  "platforms": ["android", "apple"],
+  "apple": {
+    "modules": ["DshHostCoreModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.dshhostcore.DshHostCoreModule"]
+  }
+}

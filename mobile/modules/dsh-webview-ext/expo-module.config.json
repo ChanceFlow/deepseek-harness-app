@@ -1,0 +1,9 @@
+{
+  "platforms": ["android", "apple"],
+  "apple": {
+    "modules": ["DshWebViewExtModule"]
+  },
+  "android": {
+    "modules": ["com.deepseek.harness.webviewext.DshWebViewExtModule"]
+  }
+}

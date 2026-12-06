@@ -1,26 +1,28 @@
 # CI for deepseek-harness-app — runs the gates as three parallel jobs so a
-# doc-only change fails in seconds instead of behind the Flutter suite. All
+# doc-only change fails in seconds instead of behind the mobile suite. All
 # three are required statuses on `master`
 # (`CI / docs (pull_request)`, `CI / code (pull_request)`,
 # `CI / android (pull_request)`).
 #
 #   docs    python3 scripts/verify_all.py docs — python only; needs the
 #           reference submodule (the launcher-icon drift gate reads it)
-#   code    python3 scripts/verify_all.py code — flutter analyze, dart format
-#           check, the full test suite, the import gate, unused deps
-#   android :app:compileDebugKotlin — the only gate that type-checks the
-#           Android host's Kotlin; lint and the Dart gates cannot see an
-#           unresolved platform reference. Decision:
-#           .agents/notes/implemented/process/2026-09-03-kotlin-compile-gate.md
+#   code    python3 scripts/verify_all.py code — TypeScript typecheck, the
+#           oxlint boundary gate, the Vitest suite and the import boundary,
+#           over the pnpm workspace in mobile/
+#   android expo prebuild + :app:compileDebugKotlin :dsh-host-core:testDebugUnitTest
+#           :dsh-webview-ext:compileDebugKotlin — the only gate that type-checks
+#           the Kotlin React Native host and runs its JUnit tests; lint and the
+#           TypeScript gates cannot see an unresolved platform reference.
 #
-# Runner contract — `runs-on: flutter-android-ctr` is a CONTAINER label: the
+# Runner contract — `runs-on: rn-android-ctr` is a CONTAINER label: the
 # job's steps run inside the prebaked image built from
-# docker/flutter-android.Dockerfile, and the runner machine contributes the
-# podman socket and CPU only. The image carries the JDK, Flutter, the Android
-# SDK and a Gradle build-cache snapshot taken when it was built, so a job
-# downloads no toolchain and starts with every task whose inputs did not change
-# already cached. Nothing here reads the runner machine's `~/tools`, `~/.gradle`
-# or `~/.pub-cache`.
+# docker/rn-android.Dockerfile, and the runner machine contributes the podman
+# socket and CPU only. The image carries the JDK, Node 24.22.3, pnpm 11.20.0,
+# the Android SDK (platforms 37.0 + 36, build-tools 37 + 36, NDK 27.1, CMake),
+# and a pnpm store + Gradle build-cache snapshot taken when it was built, so a
+# job downloads no toolchain and starts with every task whose inputs did not
+# change already cached. Nothing here reads the runner machine's `~/tools`,
+# `~/.gradle` or pnpm store.
 #
 # This label has its own runner process because the host runner's
 # `runner.envs.PATH` names the runner machine's toolchain: injected into a
@@ -47,19 +49,23 @@ on:
   pull_request:
   workflow_dispatch:
 
+defaults:
+  run:
+    # act's default `sh` has no [[ ]]; the image ships bash.
+    shell: bash
+
 jobs:
   docs:
     # python-only, but the checkout clones the reference submodule from
     # github.com — which needs the LAN egress proxy too (a proxy-less job
-    # stalls on `git submodule update` exactly like pub did). Every job on
-    # this label reaches the proxy through the runner's own environment, so
-    # `docs` needs no toolchain step and finishes in seconds; it still holds the
-    # container runner's single slot while it runs, which the timeout below
-    # bounds.
-    runs-on: flutter-android-ctr
+    # stalls on `git submodule update`). Every job on this label reaches the
+    # proxy through the runner's own environment, so `docs` needs no toolchain
+    # step and finishes in seconds; it still holds the container runner's
+    # single slot while it runs, which the timeout below bounds.
+    runs-on: rn-android-ctr
     # A wedged job must not own the single runner for hours: the release-APK
-    # job once hung on pub's dependency resolution for 1h49m and queued every
-    # PR behind it.
+    # job once hung on a dependency resolve for 1h49m and queued every PR
+    # behind it.
     timeout-minutes: 15
     steps:
       - name: Checkout (with reference submodule)
@@ -87,18 +93,22 @@ jobs:
         run: python3 scripts/verify_all.py docs
 
   code:
-    # The container image owns this job's toolchain (see the header): Flutter,
-    # the Android SDK and the JDK are on the image's PATH, and the image's
-    # ~/.pub-cache holds the resolved dependency set, so the run needs no
-    # download. The proxy env is declared from `vars.EGRESS_PROXY` below: the
-    # variable is the single source of truth for the egress address (it lives
-    # in the repo's Actions settings, never in git), so a job is only ever
-    # proxy-less if the runner's own environment and the variable both fail it.
-    # Toolchain pin (verify_toolchain_pin.py reads this file as source):
-    # flutter-version: 3.47.1 — the image is built from that upstream release,
-    # and the first step below fails the job when the image's binary disagrees
-    # with this line, so a stale image cannot quietly change the verdict.
-    runs-on: flutter-android-ctr
+    # The container image owns this job's toolchain (see the header): Node,
+    # pnpm, the JDK and the Android SDK are on the image's PATH, and the
+    # image's pnpm store + Gradle caches hold the resolved dependency set, so
+    # the run needs no toolchain download. The proxy env is declared from
+    # `vars.EGRESS_PROXY` below: the variable is the single source of truth for
+    # the egress address (it lives in the repo's Actions settings, never in
+    # git), so a job is only ever proxy-less if the runner's own environment
+    # and the variable both fail it.
+    #
+    # Toolchain pin (scripts/verify_toolchain_pin.py reads this file as source;
+    # the image bakes these exact versions and the step below refuses a stale
+    # image):
+    # node-version: '24.22.3'
+    # pnpm-version: '11.20.0'
+    runs-on: rn-android-ctr
+    timeout-minutes: 45
     env:
       HTTP_PROXY: ${{ vars.EGRESS_PROXY }}
       HTTPS_PROXY: ${{ vars.EGRESS_PROXY }}
@@ -106,92 +116,10 @@ jobs:
       https_proxy: ${{ vars.EGRESS_PROXY }}
       NO_PROXY: gitea,localhost,127.0.0.1
       no_proxy: gitea,localhost,127.0.0.1
-      # Four testers ≈ 2–3 GB, well inside the container's --memory=9g budget:
-      # the suite stays in its own cgroup instead of pushing the host into swap.
+      # Four testers ≈ 2–3 GB, well inside the container's `--memory=9g`
+      # budget: the suite stays in its own cgroup instead of pushing the host
+      # into swap.
       DSH_TEST_CONCURRENCY: '4'
-    # Bound the job the same way: a hung pub resolve inside any step must end
-    # in a failed run, not a two-hour runner occupation.
-    timeout-minutes: 60
-    steps:
-      - name: Checkout (with reference submodule)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      # A job cannot read the runner's label configuration, so it cannot see
-      # which image it was created from. This asserts the other direction: the
-      # image declares its own build, and the job fails before any gate when
-      # that is not the build this repository pins. The digest the label names
-      # is the operator's half of the same pin; neither end can be checked from
-      # the other's side.
-      - name: Assert the job runs the pinned image build
-        run: |
-          EXPECTED=$(python3 -c "import json; print(json.load(open('scripts/gates_manifest.json'))['ci']['image_tag'])")
-          # The image writes this in a RUN step, so it cannot be a stale copy
-          # served from that build's cache, and a missing file fails here.
-          . /etc/dsh-ci-image
-          [ "$DSH_CI_IMAGE_VERSION" = "$EXPECTED" ] \
-            || { echo "running image build '$DSH_CI_IMAGE_VERSION', the repository pins '$EXPECTED'"; exit 1; }
-          echo "toolchain image build: $DSH_CI_IMAGE_VERSION (revision ${DSH_CI_IMAGE_REVISION:-unknown})"
-
-      # The pin's source is this file — verify_toolchain_pin.py reads
-      # `flutter-version:` above and holds every other home to it. The image's
-      # own Flutter is the one home nothing committed can be read against: an
-      # image rebuilt from another release would move CI off the pin while every
-      # committed home still agreed, so the live version is asserted against the
-      # line above before any gate trusts it.
-      - name: Assert the image's Flutter matches the pin
-        run: |
-          PIN=$(grep -oE 'flutter-version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+' .gitea/workflows/ci.yaml \
-            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          flutter --version
-          flutter --version | grep -qE "^Flutter ${PIN} " \
-            || { echo "the image's Flutter is not the ${PIN} this file pins"; exit 1; }
-
-      # Resolution happens exactly here, once, at a named step, and bounded:
-      # pub's network resolve has hung inside this runner — the release build
-      # sat on "Resolving dependencies..." for 1h49m, and an analyze gate
-      # burned its whole 1800s ceiling on the same line — while the resolve
-      # seconds later in the same job finished in 5s. A stalled resolve never
-      # times out on its own, so each attempt is bounded and retried. With the
-      # package config settled up front, the gates' own implicit resolves
-      # become no-ops that never touch the network.
-      - name: Resolve packages
-        working-directory: flutter
-        run: |
-          for attempt in 1 2 3; do
-            timeout 240 flutter pub get && exit 0
-            echo "pub resolve attempt $attempt stalled or failed; retrying"
-            sleep 5
-          done
-          exit 1
-
-      - name: Code gates (analyze, format, tests, imports)
-        run: python3 scripts/verify_all.py code
-
-  android:
-    # The compiler is the only check that sees an unresolved platform
-    # symbol — how #153 shipped AudioManager constants no API has and left
-    # the red to the release channel. compileDebugKotlin is that check
-    # alone: no Dart AOT, asset merge, R8 or packaging. A container job like
-    # `code`, off the same image: the Gradle build cache that image baked
-    # answers for every task whose inputs have not changed since it was built.
-    runs-on: flutter-android-ctr
-    timeout-minutes: 20
-    env:
-      HTTP_PROXY: ${{ vars.EGRESS_PROXY }}
-      HTTPS_PROXY: ${{ vars.EGRESS_PROXY }}
-      http_proxy: ${{ vars.EGRESS_PROXY }}
-      https_proxy: ${{ vars.EGRESS_PROXY }}
-      # The gradle JVM ignores HTTP_PROXY env and rides the system properties
-      # in the image's ~/.gradle/gradle.properties — an address left there from
-      # an earlier route times out every egress download and disables the Google
-      # repository with no compile error anywhere (run 983). The compile step
-      # below rebuilds those properties from the egress above at runtime, so no
-      # internal address is ever committed; the JVM's default nonProxyHosts
-      # keeps localhost traffic direct.
-      NO_PROXY: gitea,localhost,127.0.0.1
-      no_proxy: gitea,localhost,127.0.0.1
     steps:
       - name: Checkout (with reference submodule)
         uses: actions/checkout@v4
@@ -200,76 +128,174 @@ jobs:
 
       # The same image-identity assertion the `docs` job carries in full: the
       # image states its own build, the manifest pins it, and this fails before
-      # the compile when they disagree.
+      # any gate when they disagree.
       - name: Assert the job runs the pinned image build
         run: |
           EXPECTED=$(python3 -c "import json; print(json.load(open('scripts/gates_manifest.json'))['ci']['image_tag'])")
-          # The image writes this in a RUN step, so it cannot be a stale copy
-          # served from that build's cache, and a missing file fails here.
           . /etc/dsh-ci-image
           [ "$DSH_CI_IMAGE_VERSION" = "$EXPECTED" ] \
             || { echo "running image build '$DSH_CI_IMAGE_VERSION', the repository pins '$EXPECTED'"; exit 1; }
           echo "toolchain image build: $DSH_CI_IMAGE_VERSION (revision ${DSH_CI_IMAGE_REVISION:-unknown})"
 
-      # pub get's outputs are compile inputs: android/local.properties (the
-      # plugin's flutter.sdk) and .flutter-plugins-dependencies (the plugin
-      # projects settings.gradle includes).
-      - name: Resolve packages
-        working-directory: flutter
+      # The pin's source is this file — verify_toolchain_pin.py reads
+      # `node-version:` above and the pnpm version beside it. The image is the
+      # one home nothing committed can be checked against: an image rebuilt
+      # from another release would move CI off the pin while every committed
+      # home still agreed, so the live binaries are asserted before any gate
+      # trusts them.
+      - name: Assert the image's Node and pnpm match the pins
+        run: |
+          NODE_PIN=$(grep -oE "node-version:[[:space:]]*['\"]?[0-9]+\.[0-9]+\.[0-9]+" .gitea/workflows/ci.yaml \
+            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          PNPM_PIN=$(grep -oE "pnpm-version:[[:space:]]*['\"]?[0-9]+\.[0-9]+\.[0-9]+" .gitea/workflows/ci.yaml \
+            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          echo "node $(node --version) / pnpm $(pnpm --version)"
+          [ "$(node --version)" = "v${NODE_PIN}" ] \
+            || { echo "the image's Node is not the ${NODE_PIN} this file pins"; exit 1; }
+          [ "$(pnpm --version)" = "${PNPM_PIN}" ] \
+            || { echo "the image's pnpm is not the ${PNPM_PIN} this file pins"; exit 1; }
+
+      # Resolution happens exactly here, once, at a named step, and bounded:
+      # a network resolve has hung inside this runner before, and it never
+      # times out on its own, so each attempt is bounded and retried. With the
+      # node_modules state settled up front, the gates' own implicit installs
+      # become no-ops that never touch the network.
+      #
+      # `--frozen-lockfile` is what makes the image's prebaked pnpm store
+      # authoritative: the lockfile decides the graph, and a stale lockfile
+      # fails here instead of testing a different dependency set than the one
+      # the image warmed.
+      - name: Install dependencies
         run: |
           for attempt in 1 2 3; do
-            timeout 240 flutter pub get && exit 0
-            echo "pub resolve attempt $attempt stalled or failed; retrying"
+            timeout 900 pnpm --dir mobile install --frozen-lockfile \
+            --store-dir /root/.local/share/pnpm/store && exit 0
+            echo "pnpm install attempt $attempt stalled or failed; retrying"
             sleep 5
           done
           exit 1
 
-      - name: Inject gradle wrapper
-        working-directory: flutter/app/android
-        run: |
-          # The wrapper scripts are deliberately untracked
-          # (flutter/app/android/.gitignore); `flutter build` injects them
-          # from the SDK's universal gradle_wrapper artifact
-          # (GradleUtils.injectGradleWrapperIfNeeded), which is how the
-          # release build launches gradle without them. pub get in the step
-          # above is what materialized the artifact in the SDK cache.
-          WRAPPER="$(dirname "$(dirname "$(which flutter)")")/bin/cache/artifacts/gradle_wrapper"
-          cp -n "$WRAPPER/gradlew" gradlew
-          cp -n "$WRAPPER/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
-          chmod +x gradlew
+      - name: Code gates (typecheck, lint, tests, import boundaries)
+        run: python3 scripts/verify_all.py code
 
-      - name: Kotlin type check (compileDebugKotlin)
-        working-directory: flutter/app/android
-        # Gradle's downloads flake through the LAN egress (the release
-        # channel's history is the same story), so the check is bounded and
-        # retried like the pub resolve above: a real compile error fails three
-        # fast attempts, a flake self-heals on the next one. The proxy rides
-        # the system properties gradle's JVM actually reads, derived from the
-        # egress env above at runtime — an internal address never enters a
-        # committed file.
+  android:
+    # The compiler is the only check that sees an unresolved platform
+    # symbol — how #153 shipped AudioManager constants no API has and left
+    # the red to the release channel. compileDebugKotlin is that check
+    # alone: no JS bundle, asset merge, R8 or packaging. `expo prebuild`
+    # generates the Gradle project (the tracked android/ tree is owned by the
+    # config plugin and rebuilt here), then the app module and both local Expo
+    # modules are type-checked and the host-core JUnit suite runs. A container
+    # job like `code`, off the same image: the Gradle build cache that image
+    # baked answers for every task whose inputs have not changed since it was
+    # built.
+    runs-on: rn-android-ctr
+    timeout-minutes: 45
+    env:
+      HTTP_PROXY: ${{ vars.EGRESS_PROXY }}
+      HTTPS_PROXY: ${{ vars.EGRESS_PROXY }}
+      http_proxy: ${{ vars.EGRESS_PROXY }}
+      https_proxy: ${{ vars.EGRESS_PROXY }}
+      # The gradle JVM ignores HTTP_PROXY env and rides the system properties
+      # in ~/.gradle/gradle.properties — an address left there from an earlier
+      # route times out every egress download and disables the Google
+      # repository with no compile error anywhere (run 983). The step below
+      # rebuilds those properties from the egress above at runtime, so no
+      # internal address is ever committed; the JVM's default nonProxyHosts
+      # keeps localhost traffic direct.
+      NO_PROXY: gitea,localhost,127.0.0.1
+      no_proxy: gitea,localhost,127.0.0.1
+      EXPO_NO_TELEMETRY: '1'
+      # A container job has no TTY to answer prebuild's dirty-checkout prompt;
+      # the checkout is clean, and this makes that assumption explicit.
+      EXPO_NO_GIT_STATUS: '1'
+    steps:
+      - name: Checkout (with reference submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Assert the job runs the pinned image build
         run: |
-          EGRESS_HOST="${HTTPS_PROXY#http://}"
-          EGRESS_HOST="${EGRESS_HOST%%:*}"
-          EGRESS_PORT="${HTTPS_PROXY##*:}"
-          if [ -z "$EGRESS_HOST" ] || [ "$EGRESS_HOST" = "$HTTPS_PROXY" ]; then
-            echo "EGRESS proxy missing: HTTPS_PROXY is not set for this job"
-            exit 1
-          fi
-          # Gradle's JVM reads its proxy route from gradle.properties
-          # systemProp lines and ignores the HTTP_PROXY env, so the user-level
-          # file is rewritten from the live egress env before every compile: a
-          # value left from an earlier address eats every egress download
-          # silently (run 989: fresh GRADLE_OPTS/JAVA_TOOL_OPTIONS still rode a
-          # dead address and the Google repository was disabled with no
-          # compile error anywhere).
+          EXPECTED=$(python3 -c "import json; print(json.load(open('scripts/gates_manifest.json'))['ci']['image_tag'])")
+          . /etc/dsh-ci-image
+          [ "$DSH_CI_IMAGE_VERSION" = "$EXPECTED" ] \
+            || { echo "running image build '$DSH_CI_IMAGE_VERSION', the repository pins '$EXPECTED'"; exit 1; }
+          echo "toolchain image build: $DSH_CI_IMAGE_VERSION (revision ${DSH_CI_IMAGE_REVISION:-unknown})"
+
+      # prebuild's inputs are the app config and the pnpm dependency graph:
+      # without node_modules it has no config plugin runtime and no Expo
+      # modules to autolink.
+      - name: Install dependencies
+        run: |
+          for attempt in 1 2 3; do
+            timeout 900 pnpm --dir mobile install --frozen-lockfile \
+            --store-dir /root/.local/share/pnpm/store && exit 0
+            echo "pnpm install attempt $attempt stalled or failed; retrying"
+            sleep 5
+          done
+          exit 1
+
+      # Gradle's JVM reads its proxy route from gradle.properties systemProp
+      # lines and ignores the HTTP_PROXY env above it — unlike curl and pnpm,
+      # it has no env-proxy fallback. That file in the image was written by the
+      # image build with whatever egress that build had, so it is rewritten
+      # here from the live variable: an address left behind by a route that has
+      # since moved takes every egress download with it and disables the Google
+      # repository with no compile error anywhere. Rewrite host and port from
+      # the repo's EGRESS_PROXY var so the value Gradle uses is always the live
+      # one; drop the proxy lines entirely when the var is absent.
+      - name: Align Gradle proxy with EGRESS_PROXY
+        env:
+          EGRESS: ${{ vars.EGRESS_PROXY }}
+        run: |
+          set -eu
           GRADLE_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}"
           mkdir -p "$GRADLE_DIR"
-          printf 'systemProp.http.proxyHost=%s\nsystemProp.http.proxyPort=%s\nsystemProp.https.proxyHost=%s\nsystemProp.https.proxyPort=%s\n' \
-            "$EGRESS_HOST" "$EGRESS_PORT" "$EGRESS_HOST" "$EGRESS_PORT" \
-            > "$GRADLE_DIR/gradle.properties"
-          export GRADLE_OPTS="-Dhttp.proxyHost=$EGRESS_HOST -Dhttp.proxyPort=$EGRESS_PORT -Dhttps.proxyHost=$EGRESS_HOST -Dhttps.proxyPort=$EGRESS_PORT"
+          GP="$GRADLE_DIR/gradle.properties"
+          if [[ -z "$EGRESS" ]]; then
+            sed -i -E '/^systemProp\.(http|https)\.proxy(Host|Port)=/d' "$GP" 2>/dev/null || true
+            echo "EGRESS_PROXY unset: Gradle proxy lines removed"
+            exit 0
+          fi
+          HOSTPORT=${EGRESS#*://}
+          HOST=${HOSTPORT%%:*}
+          PORT=7890
+          if [[ "$HOSTPORT" == *:* ]]; then PORT=${HOSTPORT##*:}; fi
+          touch "$GP"
+          for scheme in http https; do
+            for kv in "proxyHost=$HOST" "proxyPort=$PORT"; do
+              key="systemProp.${scheme}.${kv%%=*}"
+              if grep -q "^${key}=" "$GP"; then
+                sed -i -E "s|^${key}=.*|${key}=${kv#*=}|" "$GP"
+              else
+                echo "${key}=${kv#*=}" >> "$GP"
+              fi
+            done
+          done
+          echo "Gradle proxy set to $HOST:$PORT"
+
+      # The generated android/ tree is not committed (mobile/.gitignore); the
+      # config plugin in mobile/plugins/withDshAndroidBuild is its only writer.
+      # `--clean` makes the generation independent of whatever a previous step
+      # left behind, and `--no-install` keeps dependency resolution in the step
+      # above where it is bounded and observable.
+      - name: Prebuild Android project
+        run: pnpm --dir mobile exec expo prebuild --platform android --clean --no-install
+
+      - name: Kotlin type check and JUnit tests
+        working-directory: mobile/android
+        # Gradle's downloads flake through the LAN egress (the release
+        # channel's history is the same story), so the check is bounded and
+        # retried like the pnpm install above: a real compile error fails three
+        # fast attempts, a flake self-heals on the next one.
+        run: |
           for attempt in 1 2 3; do
-            ./gradlew :app:compileDebugKotlin && exit 0
+            ./gradlew --console=plain \
+              :app:compileDebugKotlin \
+              :dsh-host-core:testDebugUnitTest \
+              :dsh-webview-ext:compileDebugKotlin \
+              && exit 0
             echo "kotlin check attempt $attempt failed; retrying"
             sleep 10
           done

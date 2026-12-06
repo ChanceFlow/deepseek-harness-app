@@ -1,5 +1,5 @@
 {
- "comment": "Single manifest for the doc gates. Ceilings, includes, and exceptions live ONLY here; raising a ceiling requires a manifest diff plus a decision note (see AGENTS.md 'Editing these instructions').",
+ "comment": "Single manifest for the gates. Ceilings, includes, exceptions, and pins live ONLY here; raising a ceiling requires a manifest diff plus a decision note (see AGENTS.md 'Editing these instructions').",
  "docs": {
   "include": [
    "**/*.md"
@@ -14,19 +14,24 @@
    "tasks/**",
    "docs/notes/**",
    ".agents/skills/**",
-   "publish-prep/**"
+   "publish-prep/**",
+   "mobile/node_modules/**",
+   "mobile/.dsh-upstream/**",
+   "mobile/.expo/**",
+   "mobile/android/**",
+   "mobile/ios/**",
+   "mobile/dist/**",
+   "mobile/coverage/**"
   ],
   "extra_include": [
    ".agents/skills/README.md",
-   ".agents/skills/dsh-*/**/*.md"
+   ".agents/skills/dsh-*/**/*.md",
+   ".agents/skills/react-native-expo/**/*.md"
   ]
  },
  "budgets": {
   "AGENTS.md": 1600,
-  "flutter/AGENTS.md": 600,
-  "flutter/app/AGENTS.md": 600,
-  "flutter/packages/harness_adapter/AGENTS.md": 600,
-  "flutter/packages/dev/AGENTS.md": 600,
+  "mobile/AGENTS.md": 600,
   ".agents/notes/README.md": 600,
   "docs/prose-standard.md": 600,
   "docs/design-standard.md": 900,
@@ -54,24 +59,26 @@
   "source_exclude": [
    "reference/**",
    "docker/act-runner-data/**",
-   "scripts/verify_env_names.py"
+   "scripts/verify_env_names.py",
+   "mobile/node_modules/**",
+   "mobile/.dsh-upstream/**",
+   "mobile/android/**",
+   "mobile/dist/**"
   ],
   "exceptions": {
-   "DSH_E2U": "quoted in the corpus-revision notes as a misspelling of DSH_E2E_URL; declared nowhere by design",
-   "DSH_E2_URL": "quoted in the corpus-revision notes as a misspelling of DSH_E2E_URL; declared nowhere by design",
+   "DSH_E2E_COOKIE": "the Flutter-era live-host e2e cookie define, recorded in a legacy decision note; the React Native shell ships no live-host tier, so no current source declares it",
+   "DSH_E2E_URL": "the Flutter-era live-host e2e define, recorded in ADR-0001; the React Native shell ships no live-host tier, so no current source declares it",
    "DSH_GW_AUTH": "owned and declared by the separate dsh-go-gateway project; this client repo documents the deployment-layer switch without implementing it"
   }
  },
  "wire_pin": {
-  "comment": "Reviewed declared-only endpoint constants: names DshRpcEndpoints declares that the pinned 0.2.2 Typert Remote surface does not register. scripts/verify_wire_pin.py fails if a listed name is not declared by DshRpcEndpoints (stale entry), fails if the pin registers one (drift re-opened, delete the entry then), and fails if flutter/packages/harness_adapter/lib/src invokes one (a call to a route the pin does not serve is a defect to remove, not an exception to keep).",
-  "declared_only_allowlist": {
-   "session/history": "0.1.5 replaced the history read with `session/page`, and 0.2.2 still registers only `page`/`events`; the constant is declared for the pre-0.1.5 surface and has no call site.",
-   "subagent/history": "0.1.5 reads child history through `session/page` with the addressed child id, and 0.2.2 keeps that shape; the constant is declared but unused."
-  }
+  "comment": "Reviewed declared-only endpoint constants: names DSH_RPC_ENDPOINTS declares that the pinned 0.2.2 Typert Remote surface does not register. scripts/verify_wire_pin.py fails if a listed name is not declared by DSH_RPC_ENDPOINTS (stale entry), fails if the pin registers one (drift re-opened, delete the entry then), and fails if mobile/src/adapter invokes one (a call to a route the pin does not serve is a defect to remove, not an exception to keep). The slim shell calls only registered routes, so the reviewed list is empty.",
+  "declared_only_allowlist": {}
  },
  "release_suite": {
-  "comment": "The release workflows re-run the test suite before signing, so their package list is a second copy of the `flutter-test` gate in scripts/verify_all.py. scripts/verify_release_suite.py fails when a home skips a package that gate tests, when a home tests a package the gate does not name, and when a home runs no `flutter test` at all. Add a package in both places or neither.",
-  "source_gate": "flutter-test",
+  "comment": "The release workflows re-run the test suite before signing, so their command is a second copy of the `vitest` gate in scripts/verify_all.py. scripts/verify_release_suite.py holds every home to that command and holds the aggregate command to mobile/package.json's `test` script. Add a suite change in one place and the other fails.",
+  "source_gate": "vitest",
+  "package_manifest": "mobile/package.json",
   "homes": [
    ".gitea/workflows/release-apk.yaml",
    ".github/workflows/release-apk.yaml"
@@ -79,18 +86,19 @@
  },
  "ci": {
   "comment": "The label a toolchain job must use. A Gitea runner's label schema (host or docker://<image>) lives in the runner's own configuration, outside this repository, so a workflow naming a host label is indistinguishable from one naming a container label — which is how the toolchain moved onto a developer machine with no error anywhere. scripts/verify_ci_container_jobs.py holds every listed workflow to this label; see .agents/notes/implemented/process/2026-09-11-container-ci-runner.md.",
-  "container_label": "flutter-android-ctr",
-  "image_tag": "3.47.1-jdk17-android36-slim",
-  "image_tag_comment": "The image build the container label must resolve to. docker/flutter-android.Dockerfile bakes this string into the image as DSH_CI_IMAGE_VERSION, and every toolchain job compares the two before any gate runs — a label repointed at another image then fails on its first step instead of quietly running the gates against a different toolchain. The registry and the digest the label pins by are deliberately absent: the leak rules reject internal addresses, and both live in the runner's configuration with the rest of the label. Rebuilding the image means changing this string; see .agents/notes/implemented/process/2026-09-12-ci-image-registry.md.",
+  "container_label": "rn-android-ctr",
+  "image_tag": "rn0.88-expo58-jdk17-android37",
+  "image_tag_comment": "The image build the container label must resolve to. The Dockerfile bakes this string into the image as DSH_CI_IMAGE_VERSION, and every toolchain job compares the two before any gate runs — a label repointed at another image then fails on its first step instead of quietly running the gates against a different toolchain. The registry and the digest the label pins by are deliberately absent: the leak rules reject internal addresses, and both live in the runner's configuration with the rest of the label. Rebuilding the image means changing this string; see .agents/notes/implemented/process/2026-09-12-ci-image-registry.md.",
   "workflows": [
    ".gitea/workflows/ci.yaml",
    ".gitea/workflows/release-apk.yaml"
   ]
  },
  "toolchain": {
+  "comment": "The Node pin: .gitea/workflows/ci.yaml is the source (`node-version:`), and every listed home must name the same MAJOR.MINOR.PATCH. scripts/verify_all.py is a home because its commands run on the image's pnpm/Node.",
   "source": ".gitea/workflows/ci.yaml",
-  "pattern": "flutter-version:\\s*['\"]?(\\d+\\.\\d+\\.\\d+)",
-  "occurrence_pattern": "(?i)flutter[-_ ]v?(\\d+\\.\\d+\\.\\d+)",
+  "pattern": "node-version:\\s*['\"]?(\\d+\\.\\d+\\.\\d+)",
+  "occurrence_pattern": "(?i)node[-_ ]v?(\\d+\\.\\d+\\.\\d+)",
   "homes": [
    "AGENTS.md",
    "README.md",
@@ -98,18 +106,61 @@
   ]
  },
  "theme": {
-  "root": "flutter/app/lib",
-  "exempt": [
-   "flutter/app/lib/theme/theme.dart"
+  "comment": "The chrome scans: every color comes from useDshTheme().palette, every radius from DshRadius.*. mobile/src/theme/ is where the tokens live and is outside the scan. The sync check is the generator's own drift mode against the pinned reference CSS.",
+  "scan": [
+   "mobile/src/shell",
+   "mobile/src/screens",
+   "mobile/src/App.tsx"
   ],
   "allow": [
-   "Colors.transparent"
+   "transparent"
+  ],
+  "sync_check": [
+   "node",
+   "mobile/scripts/sync_theme_tokens.mjs",
+   "--check"
   ]
  },
  "i18n": {
-  "arb": [
-   "flutter/app/lib/l10n/app_en.arb",
-   "flutter/app/lib/l10n/app_zh.arb"
+  "comment": "The two shell dictionaries. Keys are sorted, identical across locales, placeholder-identical, and every key has a call site under source_root; plural suffixes fold onto their base key.",
+  "json": [
+   "mobile/src/i18n/en.json",
+   "mobile/src/i18n/zh.json"
+  ],
+  "source_root": "mobile/src",
+  "plural_suffixes": [
+   "zero",
+   "one",
+   "two",
+   "few",
+   "many",
+   "other"
   ]
+ },
+ "unused_deps": {
+  "comment": "Dependency entries consumed by the toolchain, the Babel transform, or another package's peer graph rather than by an import. One reviewed reason each; an entry the manifest no longer declares is stale and fails.",
+  "package": "mobile/package.json",
+  "root": "mobile",
+  "allowlist": {
+   "@babel/core": "Babel resolves the preset chain from babel.config.js, which never imports it",
+   "@babel/runtime": "the transform injects helpers at build time; no source imports it",
+   "@react-native/babel-preset": "Babel preset named by babel.config.js",
+   "babel-preset-expo": "Babel preset named by babel.config.js",
+   "expo": "the Expo CLI and config runtime; app.config.ts and the config plugin import subpaths",
+   "react-dom": "the Expo/React Native web runtime peer",
+   "oxlint": "lint CLI invoked by `pnpm run lint`",
+   "typescript": "the tsc CLI invoked by `pnpm run typecheck`",
+   "vite": "the config/runtime engine Vitest loads",
+   "vitest": "the test runner invoked by `pnpm run test`",
+   "vitest-native": "the React Native engine imported by vitest.config.ts",
+   "test-renderer": "@testing-library/react-native's renderer peer",
+   "@types/*": "ambient type packages referenced by tsconfig `types`/JSX, never imported",
+   "react-native-worklets": "react-native-reanimated's worklet runtime peer, wired by its Babel plugin",
+   "react-native-screens": "@react-navigation/native-stack's native screen peer, autolinked",
+   "react-native-svg": "lucide-react-native's icon renderer peer",
+   "@standard-schema/spec": "the schema-vendor interface zod implements; types only",
+   "zod": "the schema runtime used by upstream dsh types; no direct import in the shell",
+   "react-native-nitro-modules": "react-native-mmkv v4's Nitro runtime peer; must be installed beside it"
+  }
  }
 }

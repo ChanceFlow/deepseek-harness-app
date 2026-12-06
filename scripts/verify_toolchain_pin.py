@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Gate: one Flutter version string across every file that pins it.
+"""Gate: one Node version string across every file that pins it.
 
-The pin lives in CI, the aggregate runner, the runner image, and the
-instruction corpus, so a version bump that misses one home leaves a document
-telling the next session to install a toolchain CI does not run.
-`.gitea/workflows/ci.yaml` is the source: whatever `flutter-version:` says
-there, every home in gates_manifest.json (`toolchain.homes`) must agree.
+The pin lives in CI and the instruction corpus, so a version bump that misses
+one home leaves a document telling the next session to install a toolchain CI
+does not run. `.gitea/workflows/ci.yaml` is the source: whatever
+`node-version:` says there, every home in gates_manifest.json
+(`toolchain.homes`) must agree.
 
-Each home is read for versioned Flutter references (`flutter-3.47.1`,
-`Flutter 3.47.1`) and each one must equal the pin — a home needs at least one,
+Each home is read for versioned Node references (`node-v24.22.3`,
+`Node 24.22.3`) and each one must equal the pin — a home needs at least one,
 and a stale copy beside a fresh one fails the same way a missed home does.
-Two-component family names (`Flutter 3.47`, the `flutter-3.47-android` image
-tag) are not pins and are ignored. Ledgers and dated analyses that record an
-older version as history stay out of `homes`.
+Two-component family names (`Node 24.22`) are not pins and are ignored.
+Ledgers and dated analyses that record an older version as history stay out of
+`homes`.
 
 Exit code 0 = every home agrees with the CI pin, 1 = violations found.
 """
@@ -55,9 +55,9 @@ def check() -> int:
             for version in occurrence.findall(line):
                 found.append(version)
                 if version != pin:
-                    violations.append(f"{home}:{number}: names Flutter {version}, CI pins {pin}")
+                    violations.append(f"{home}:{number}: names Node {version}, CI pins {pin}")
         if not found:
-            violations.append(f"{home}: names no Flutter version — remove or fix the manifest entry")
+            violations.append(f"{home}: names no Node version — remove or fix the manifest entry")
 
     if violations:
         print(f"TOOLCHAIN-PIN GATE: violations found (CI pins {pin}):")

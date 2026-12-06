@@ -37,8 +37,8 @@ smaller word count that drops a failure mode is a defect, not an improvement.
   files, `docs/`, skills, and `///` comments are English — they sit beside
   English APIs, lint names, and the reference submodule. Decision notes and
   `tasks/` ledgers may be Chinese. User-visible strings are neither: they are
-  ARB keys carrying both locales
-  ([flutter/app/AGENTS.md](../flutter/app/AGENTS.md)).
+  i18n JSON keys carrying both locales
+  ([mobile/AGENTS.md](../mobile/AGENTS.md)).
 - **Emphasis is budgeted.** Bold marks only the clause that changes behavior;
   emphasis everywhere means emphasis nowhere.
 - **Address the agent as the reader.** Name the command, the file, the
@@ -70,7 +70,8 @@ Audit any document against this before accepting it:
 
 Mechanical parts are gates: `python3 scripts/verify_all.py docs` resolves
 every link and anchor, holds word budgets, and rejects prose that names a
-`DSH_*` variable, a Flutter version, or an ARB key that no source file backs
+`DSH_*` variable, a Node/toolchain version, or an unused/mismatched i18n key
+that no source file backs
 — a wrong name reads exactly like a right one, so the gate carries what a
 reader cannot. The semantic parts — completeness, accuracy, placement — are
 covered by review applying this checklist.

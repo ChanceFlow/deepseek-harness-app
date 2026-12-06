@@ -1,104 +1,162 @@
 #!/usr/bin/env python3
-"""Unused-dependency gate for the Flutter workspace.
+"""Unused-dependency gate for the React Native workspace.
 
-For every workspace member, flags a dependency declared in its pubspec
-(`dependencies` or `dev_dependencies`) that no Dart file under that
-member's `lib/` and `test/` refers to via a `package:` import/export.
-This is the Dart-side answer to knip's dependency scan (knip itself is a
-Node/TS tool and cannot read Dart): the cheap, high-value subset —
-declared-but-unused packages — enforced in CI.
+`mobile/package.json` is the one dependency graph: a package declared in
+`dependencies` or `devDependencies` that no file under `mobile/` imports and no
+build config names is dead weight in the install, the lockfile and (for an
+Expo module) the autolinked native project. This is the cheap, high-value
+subset of knip's dependency scan.
 
 Semantics:
-  - Per member package: pubspec deps vs package: URIs in that member's
-    lib/ + test/.  A dep used only by another member still counts as
-    unused for the member that declares it.
-  - SDK deps (`sdk: flutter` and friends) are skipped.
-  - Analysis-only dev deps (flutter_lints, custom_lint, ...) are
-    allowlisted: they are consumed by analysis_options.yaml `include:`,
-    never imported.
-  - The workspace root pubspec (dsh_workspace) carries no deps; it is
-    not scanned.
+  - A dependency is used when an import/require/mock specifier under
+    `mobile/` names it (or a subpath of it), or when a quoted token in a build
+    config (Babel, Metro, Expo, Vitest, tsconfig, a module's
+    `expo-module.config.json`) names it. Expo autolinks a module from
+    `package.json` alone, so a config-listed plugin counts.
+  - `node_modules/`, `.dsh-upstream/`, `.expo/`, `android/`, `ios/`, `dist/`
+    and `coverage/` are outside the scan: generated code is not a call site.
+  - Build-tool and runtime-peer entries that are consumed by the toolchain,
+    Babel transform output or another package's peer graph live in
+    `gates_manifest.json` (`unused_deps.allowlist`, one reviewed reason each).
+  - An allowlist entry no longer declared by the manifest is a stale entry and
+    fails, so the list cannot outlive the dependency.
 
-Exit code 0 = CLEAN, 1 = unused dependencies found.
+Exit code 0 = CLEAN, 1 = unused dependencies or stale allowlist entries.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import json
 import re
 import sys
 from pathlib import Path
 
-FLUTTER_ROOT = Path(__file__).resolve().parent.parent / "flutter"
+REPO: Path = Path(__file__).resolve().parent.parent
+MANIFEST: Path = REPO / "scripts" / "gates_manifest.json"
 
-# dev deps consumed by analysis_options.yaml includes, never imported
-ANALYSIS_ONLY_DEPS = {"flutter_lints", "lints", "custom_lint", "very_good_analysis"}
+SKIP_DIR_NAMES: set[str] = {
+    ".git",
+    ".dsh-upstream",
+    ".expo",
+    "android",
+    "ios",
+    "dist",
+    "coverage",
+    "node_modules",
+    "build",
+}
+SCAN_SUFFIXES: set[str] = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"}
+SPECIFIER: re.Pattern[str] = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\bmock\s*\(\s*)['"]([^'"]+)['"]"""
+)
+QUOTED: re.Pattern[str] = re.compile(r"""['"]([^'"]+)['"]""")
+CONFIG_NAMES: set[str] = {
+    "app.config.ts",
+    "babel.config.js",
+    "metro.config.js",
+    "tsconfig.json",
+    "vitest.config.ts",
+    "pnpm-workspace.yaml",
+}
 
-_TOP_LEVEL_SECTION = re.compile(r"^([a-zA-Z0-9_]+):\s*(?:#.*)?$")
-_ENTRY = re.compile(r"^  ([a-zA-Z0-9_]+):\s*(.*)$")
-_SDK_VALUE = re.compile(r"^sdk:\s+(\S+)")
+
+def package_of(specifier: str) -> str | None:
+    """The npm package a module specifier resolves to, or None for a relative."""
+    if specifier.startswith((".", "/")) or specifier.startswith("node:"):
+        return None
+    parts = specifier.split("/")
+    if specifier.startswith("@") and len(parts) >= 2:
+        return "/".join(parts[:2])
+    return parts[0]
 
 
-def parse_pubspec(pubspec: Path) -> dict[str, list[str]]:
-    """Return {'dependencies': [...], 'dev_dependencies': [...]}."""
-    result: dict[str, list[str]] = {"dependencies": [], "dev_dependencies": []}
-    section: str | None = None
-    for raw in pubspec.read_text(encoding="utf-8").splitlines():
-        line = raw.rstrip()
-        if not line.strip() or line.lstrip().startswith("#"):
+def scan_files(root: Path, package_manifest: Path) -> list[Path]:
+    """Source and config files that can name a dependency."""
+    files: list[Path] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
             continue
-        if not line.startswith(" "):
-            top = _TOP_LEVEL_SECTION.match(line)
-            if top and top.group(1) in result:
-                section = top.group(1)
-            else:
-                section = None
+        if SKIP_DIR_NAMES & set(path.parts):
             continue
-        if section is None:
+        if path == package_manifest or path.name == "pnpm-lock.yaml":
             continue
-        if line.startswith("  ") and not line.startswith("    "):
-            entry = _ENTRY.match(line)
-            if entry is None:
-                continue
-            name, value = entry.group(1), entry.group(2)
-            if _SDK_VALUE.match(value):
-                continue  # sdk: flutter / flutter_test / ...
-            result[section].append(name)
-    return result
+        if path.suffix in SCAN_SUFFIXES:
+            files.append(path)
+    return files
 
 
-def used_packages(root: Path) -> set[str]:
-    """All `package:` names referenced from .dart files under root."""
+def used_dependencies(root: Path, package_manifest: Path) -> set[str]:
+    """Package names named by an import/mock or by a build-config literal."""
     used: set[str] = set()
-    pattern = re.compile(r"""(?:import|export)\s+['"](?:package:([A-Za-z0-9_]+)/|package:([A-Za-z0-9_]+)\.dart)""")
-    for dart in root.rglob("*.dart"):
-        if any(part in {"build", ".dart_tool"} for part in dart.parts):
+    for path in scan_files(root, package_manifest):
+        try:
+            text: str = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
             continue
-        text = dart.read_text(encoding="utf-8")
-        for match in pattern.finditer(text):
-            used.add(match.group(1) or match.group(2))
+        for specifier in SPECIFIER.findall(text):
+            name = package_of(specifier)
+            if name is not None:
+                used.add(name)
+        if path.name in CONFIG_NAMES or path.name == "expo-module.config.json":
+            for token in QUOTED.findall(text):
+                name = package_of(token)
+                if name is not None:
+                    used.add(name)
     return used
 
 
-def check() -> int:
-    root_pubspec = FLUTTER_ROOT / "pubspec.yaml"
-    workspace_text = root_pubspec.read_text(encoding="utf-8")
-    members = re.findall(r"^  - (\S+)$", workspace_text, flags=re.MULTILINE)
+def allowlisted(name: str, allowlist: dict[str, str]) -> bool:
+    """Whether a name matches an allowlist entry (glob for `@types/*`)."""
+    return any(
+        name == pattern or (pattern.endswith("*") and fnmatch.fnmatch(name, pattern))
+        for pattern in allowlist
+    )
 
-    failures: list[str] = []
-    for member in sorted(members):
-        pubspec = FLUTTER_ROOT / member / "pubspec.yaml"
-        if not pubspec.exists():
+
+def check() -> int:
+    manifest: dict[str, object] = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    config: dict[str, object] = manifest["unused_deps"]  # type: ignore[assignment]
+    package_manifest: Path = REPO / str(config["package"])
+    root: Path = REPO / str(config["root"])
+    allowlist: dict[str, str] = dict(config.get("allowlist", {}))  # type: ignore[arg-type]
+
+    if not package_manifest.exists():
+        print(f"UNUSED DEPS: {package_manifest.relative_to(REPO).as_posix()} is missing")
+        return 1
+    payload: dict[str, object] = json.loads(package_manifest.read_text(encoding="utf-8"))
+    declared: dict[str, str] = {}
+    for section in ("dependencies", "devDependencies"):
+        entries: object = payload.get(section, {})
+        if not isinstance(entries, dict):
             continue
-        declared = parse_pubspec(pubspec)
-        used = used_packages(FLUTTER_ROOT / member)
-        for section in ("dependencies", "dev_dependencies"):
-            for name in declared[section]:
-                if name in used or name in ANALYSIS_ONLY_DEPS:
-                    continue
-                failures.append(f"{member}: {name} (declared in {section}, never used)")
+        for name in entries:
+            declared[str(name)] = section
+
+    used: set[str] = used_dependencies(root, package_manifest)
+    failures: list[str] = []
+    for name in sorted(declared):
+        if name in used or allowlisted(name, allowlist):
+            continue
+        failures.append(
+            f"{name} (declared in {declared[name]}, never imported and named by no config)"
+        )
+    for pattern in sorted(allowlist):
+        matched = [
+            name
+            for name in declared
+            if name == pattern or (pattern.endswith("*") and fnmatch.fnmatch(name, pattern))
+        ]
+        if not matched:
+            failures.append(
+                f"{pattern} is in unused_deps.allowlist but no longer declared — remove the entry"
+            )
 
     if not failures:
-        print("UNUSED DEPS: CLEAN")
+        print(
+            f"UNUSED DEPS: CLEAN ({len(declared)} packages, "
+            f"{len(used)} imported/config-named, {len(allowlist)} allowlisted)"
+        )
         return 0
     print("UNUSED DEPS: violations found")
     for failure in sorted(failures):

@@ -73,7 +73,20 @@ PUBLIC_EXTRA = re.compile(
     r"@10\.10\.0\.1"
 )
 
-SKIP_DIRS = {".git", "reference", "publish-prep", "build", ".dart_tool", ".gradle"}
+SKIP_DIRS = {
+    ".git",
+    "reference",
+    "publish-prep",
+    "build",
+    ".dart_tool",
+    ".gradle",
+    "node_modules",
+    ".dsh-upstream",
+    ".cxx",
+    ".expo",
+    "android",
+    "ios",
+}
 # Detector files carry the patterns they detect — standard practice is to
 # exempt the scanner itself (gitleaks allowlists its own config too).
 SKIP_FILES = {

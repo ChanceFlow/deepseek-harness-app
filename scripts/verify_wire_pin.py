@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Gate: the Flutter endpoint registry matches the pinned dsh Remote surface.
+"""Gate: the React Native endpoint registries match the pinned dsh surface.
 
-`flutter/packages/harness_adapter/lib/src/rpc_map.dart` (`DshRpcEndpoints`) is
-the client's half of the wire contract; `reference/deepseek-harness/` at the
-commit `reference/README.md` records is the other half. Nothing else compares
-them: the adapter's fake-host suite derives its accepted names from the same
-registry it is supposed to police, so a renamed wire name folds onto the old
+`mobile/src/adapter/wire-endpoints.ts` is the client's half of the wire
+contract: `DSH_RPC_ENDPOINTS` holds the unary Typert Remote routes the shell
+calls and `DSH_STREAM_ENDPOINTS` holds the logical streams it opens on the
+Gateway's mux socket. `reference/deepseek-harness/` at the commit
+`reference/README.md` records is the other half. Nothing else compares them:
+the adapter's fake-host suite derives its accepted names from the same
+registries it is supposed to police, so a renamed wire name folds onto the old
 constant and the suite stays green. This gate is that missing comparison.
 
 Derivation source (the reviewed choice)
@@ -29,20 +31,21 @@ therefore scans declaration sites, which is the registration itself:
   * each line-anchored `@Remote` / `@Remote('export')` /
     `@Remote({ mode: 'stream' })` decorator and the method it decorates
     (bare `@Remote` exports the method name; an object argument marks a
-    logical stream, which is not a unary endpoint constant). The decorated
-    method may be a generator (`api/account-controller/src/index.ts`
-    `async *watchExpiry`) or an async method with a return type annotation,
-  * the Gateway's own `$events/result` constant
-    (`packages/api/gateway/src/stream-protocol.ts`), which is a Remote method
-    but not a decorator.
+    logical stream). The decorated method may be a generator
+    (`api/account-controller/src/index.ts` `async *watchExpiry`) or an async
+    method with a return type annotation,
+  * the Gateway's own `$events/result` and `$events` constants
+    (`packages/api/gateway/src/stream-protocol.ts`): `$events/result` is a
+    unary Remote method, `$events` is the stream every forwarded Host event
+    rides. Both are constants rather than decorators, and the client imports
+    the same constants, so the gate resolves an identifier value against the
+    pin instead of trusting a copy.
 
 The bundle composition (`packages/bundle/*/cordis.patch.yml`) is the only
 other candidate: it is closer to one deployment's loaded set but is a
 patch-overlay parse with no clean library here, so the declaration scan —
 deployment-independent and a superset of every composition — is what the gate
-derives from. The 0.1.5 tree also carried `client/connection/src/client/fixture.ts`,
-the upstream *client's* fake; 0.1.7 deleted it, so it is not a source the gate
-could read even if its omissions were acceptable.
+derives from.
 
 Normalisation and allowlist
 ---------------------------
@@ -61,9 +64,20 @@ directions:
   * a client endpoint that is neither registered nor allowlisted fails;
   * an allowlisted name the pin now registers fails (remove the entry), so
     drift cannot silently re-open;
-  * an allowlisted name that is invoked from
-    `flutter/packages/harness_adapter/lib/src/**` fails, naming the call site,
-    so the gate cannot bless a live call to a non-existent route.
+  * an allowlisted name that is invoked from `mobile/src/adapter/**` fails,
+    naming the call site, so the gate cannot bless a live call to a
+    non-existent route.
+
+The reviewed allowlist is empty: every unary route the slim shell calls is
+declared by the pin.
+
+Stream comparison
+-----------------
+Logical streams are compared too. `workspace/follow` and `session/control` are
+decorator-registered streams in the pin; `$events` is the Gateway constant.
+A client stream that the pin does not register fails. Streams are not part of
+the unary counts the README sentence uses; the coverage block carries their
+own `streams-declared` / `streams-upstream` pair.
 
 Privileged / loopback classification
 ------------------------------------
@@ -88,19 +102,12 @@ Documented limitations
 * A method registered by a runtime-built binding (not a literal
   `super(ctx, '<key>')` in a source file) is invisible; an unparsable
   declaration fails the gate loudly instead of being dropped.
-* Streams (`@Remote({ mode: 'stream' })`) are counted but excluded from the
-  unary comparison; the client registry holds no stream constant.
-* Because streams stay out of the registry, the stream endpoints the client
-  opens with a literal (`workspace/follow`, `session/control`, `session/follow`,
-  `$events`, and the per-session `job/list`) are **not** compared against the
-  pin by this gate. A renamed or removed stream route is therefore invisible
-  here and has to be caught by hand or by the opt-in real-host tier.
 * The pin is checked at the submodule's *checked-out* commit
   (`git -C reference/deepseek-harness rev-parse HEAD`), not the parent's
   recorded gitlink.
 
 Usage: python3 scripts/verify_wire_pin.py [--print-digest]
-Exit code 0 = registry, pin identity, classification, counts, declared-only
+Exit code 0 = registries, pin identity, classification, counts, declared-only
 invocation, and test-double honesty all agree; 1 = violations found (each
 printed with file:line).
 """
@@ -116,9 +123,9 @@ from pathlib import Path
 
 REPO: Path = Path(__file__).resolve().parent.parent
 MANIFEST: Path = REPO / "scripts" / "gates_manifest.json"
-CLIENT_REGISTRY: Path = REPO / "flutter/packages/harness_adapter/lib/src/rpc_map.dart"
-ADAPTER_LIB_DIR: Path = REPO / "flutter/packages/harness_adapter/lib/src"
-ADAPTER_TEST_DIR: Path = REPO / "flutter/packages/harness_adapter/test"
+CLIENT_REGISTRY: Path = REPO / "mobile/src/adapter/wire-endpoints.ts"
+ADAPTER_DIR: Path = REPO / "mobile/src/adapter"
+ADAPTER_TEST_DIR: Path = REPO / "mobile/src/__tests__/adapter"
 PIN_README: Path = REPO / "reference" / "README.md"
 PIN_ROOT: Path = REPO / "reference" / "deepseek-harness"
 CONNECTION_SRC: Path = PIN_ROOT / "packages/client/connection/src"
@@ -126,9 +133,12 @@ GATEWAY_PROTOCOL: Path = PIN_ROOT / "packages/api/gateway/src/stream-protocol.ts
 SPEC: Path = REPO / "docs/spec.md"
 README: Path = REPO / "README.md"
 
-CLIENT_CONST = re.compile(r"static\s+const\s+String\s+(\w+)\s*=\s*")
-
-CLIENT_VALUE = re.compile(r"(?:\s|//[^\n]*\n)*r?'([^']*)'\s*;")
+CLIENT_OBJECT = re.compile(
+    r"export\s+const\s+(DSH_RPC_ENDPOINTS|DSH_STREAM_ENDPOINTS)\s*=\s*\{"
+)
+CLIENT_ENTRY = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*:\s*(.+?)\s*$")
+SINGLE_QUOTED = re.compile(r"^'([^']*)'$")
+IDENTIFIER = re.compile(r"^[A-Za-z_$][\w$]*$")
 CLASS_DECL = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+(\w+)\s+extends\s+TypertRemoteService\b"
 )
@@ -140,15 +150,23 @@ METHOD_DECL = re.compile(
     r"^\s*(?:public\s+|private\s+|protected\s+|static\s+|async\s+|\*\s*)*([A-Za-z_$][\w$]*)\s*\("
 )
 STREAM_DECORATOR = re.compile(r"mode\s*:\s*'stream'")
-GATEWAY_CONST = re.compile(r"export\s+const\s+REMOTE_EVENT_RESULT_ENDPOINT\s*=\s*'([^']+)'")
+GATEWAY_UNARY_CONST = re.compile(
+    r"export\s+const\s+REMOTE_EVENT_RESULT_ENDPOINT\s*=\s*'([^']+)'"
+)
+GATEWAY_STREAM_CONST = re.compile(
+    r"export\s+const\s+REMOTE_EVENT_STREAM_ENDPOINT\s*=\s*'([^']+)'"
+)
 PIN_COMMIT = re.compile(r"Pinned commit:\s*`([0-9a-f]{40})`")
 PIN_DIGEST = re.compile(r"Registration-source digest:\s*`([0-9a-f]{64})`")
 README_COVERAGE = re.compile(r"Coverage today is (\d+) of (\d+)")
 COVERAGE_BEGIN = "<!-- wire-pin:coverage:begin -->"
 COVERAGE_END = "<!-- wire-pin:coverage:end -->"
 WIRE_NAME = re.compile(r"^[A-Za-z0-9_$.-]+/[A-Za-z0-9_$.-]+$")
+WIRE_LITERAL = re.compile(r"'([A-Za-z0-9_$.-]+/[A-Za-z0-9_$.-]+)'")
 
 COUNT_KEYS = ("declared", "upstream", "identical", "missing", "client-only")
+STREAM_KEYS = ("streams-declared", "streams-upstream")
+OUT_OF_SCOPE = "out-of-scope"
 
 
 class Violations:
@@ -166,80 +184,96 @@ class Violations:
         return bool(self.items)
 
 
-def client_endpoints(violations: Violations) -> dict[str, tuple[int, str]]:
-    """Wire name -> (line, constant name) for every `DshRpcEndpoints` constant."""
-    if not CLIENT_REGISTRY.exists():
-        violations.add(str(CLIENT_REGISTRY.relative_to(REPO)), "client registry is missing")
-        return {}
-    lines = CLIENT_REGISTRY.read_text(encoding="utf-8").splitlines()
-    rel = CLIENT_REGISTRY.relative_to(REPO).as_posix()
-    start = next((i for i, line in enumerate(lines) if "class DshRpcEndpoints" in line), None)
-    if start is None:
-        violations.add(rel, "no `class DshRpcEndpoints` — the registry moved or was renamed")
-        return {}
+def enclosed(text: str, start: int, opener: str, closer: str) -> tuple[str, int]:
+    """The body between `start` (at `opener`) and its matching `closer`."""
     depth = 0
-    in_class = False
-    body_lines: list[str] = []
-    for line in lines[start:]:
-        depth += line.count("{") - line.count("}")
-        if "{" in line and not in_class:
-            in_class = True
-            continue
-        if not in_class:
-            continue
-        if depth <= 0:
-            break
-        body_lines.append(line)
-    body = "\n".join(body_lines)
-    found: dict[str, tuple[int, str]] = {}
-    for match in CLIENT_CONST.finditer(body):
-        literal = CLIENT_VALUE.match(body, match.end())
-        line = body.count("\n", 0, match.start()) + start + 2
-        if literal is None:
-            violations.add(f"{rel}:{line}", f"unparsed endpoint constant `{match.group(1)}`")
-            continue
-        found[literal.group(1)] = (line, match.group(1))
-    if not found:
-        violations.add(rel, "extracted zero endpoint constants from DshRpcEndpoints")
-    return found
+    for index in range(start, len(text)):
+        char = text[index]
+        if char == opener:
+            depth += 1
+        elif char == closer:
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : index], index
+    return text[start + 1 :], len(text)
 
 
-def allowlisted_invocation_violations(
-    client: dict[str, tuple[int, str]],
-    declared_only: dict[str, str],
+def gateway_constants(violations: Violations) -> dict[str, str]:
+    """The Gateway's exported endpoint constants, name -> wire value."""
+    rel = GATEWAY_PROTOCOL.relative_to(REPO).as_posix()
+    if not GATEWAY_PROTOCOL.exists():
+        violations.add(rel, "Gateway stream-protocol.ts is missing")
+        return {}
+    text = GATEWAY_PROTOCOL.read_text(encoding="utf-8")
+    constants: dict[str, str] = {}
+    for name, pattern in (
+        ("REMOTE_EVENT_RESULT_ENDPOINT", GATEWAY_UNARY_CONST),
+        ("REMOTE_EVENT_STREAM_ENDPOINT", GATEWAY_STREAM_CONST),
+    ):
+        match = pattern.search(text)
+        if match is None:
+            violations.add(rel, f"no `{name}` constant — extend the gate")
+            continue
+        constants[name] = match.group(1)
+    return constants
+
+
+def client_registry(
+    name: str,
+    constants: dict[str, str],
     violations: Violations,
-) -> None:
-    """Fail an allowlisted name that the wire layer actually invokes.
+) -> dict[str, tuple[int, str, str]]:
+    """One `export const <name> = {...} as const` table: wire name -> details.
 
-    The allowlist excuses a declaration the client never calls. An invocation
-    is a live call to a route the pin does not serve, so the entry is a defect
-    to remove — the check is deliberate about the distinction the old
-    always-excuse framing blurred.
+    The value tuple carries (file line, wire name, constant name).
     """
-    if not declared_only:
-        return
-    sources = [
-        path
-        for path in ADAPTER_LIB_DIR.rglob("*.dart")
-        if path != CLIENT_REGISTRY
-    ]
-    for name in sorted(declared_only):
-        entry = client.get(name)
-        if entry is None:
+    rel = CLIENT_REGISTRY.relative_to(REPO).as_posix()
+    if not CLIENT_REGISTRY.exists():
+        violations.add(rel, "client registry is missing")
+        return {}
+    text = CLIENT_REGISTRY.read_text(encoding="utf-8")
+    declaration = CLIENT_OBJECT.search(text)
+    found: dict[str, tuple[int, str, str]] = {}
+    while declaration is not None:
+        if declaration.group(1) != name:
+            declaration = CLIENT_OBJECT.search(text, declaration.end())
             continue
-        constant = entry[1]
-        reference = f"DshRpcEndpoints.{constant}"
-        literals = (f"'{name}'", f'"{name}"')
-        for path in sorted(sources):
-            rel = path.relative_to(REPO).as_posix()
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-                if reference in line or any(literal in line for literal in literals):
+        brace = text.index("{", declaration.start())
+        body, _end = enclosed(text, brace, "{", "}")
+        base_line = text.count("\n", 0, brace) + 1
+        for offset, raw in enumerate(body.splitlines()):
+            line = base_line + offset
+            stripped = raw.strip()
+            if not stripped or stripped.startswith(("//", "*", "/*", "*/")):
+                continue
+            entry = CLIENT_ENTRY.match(raw)
+            if entry is None:
+                continue
+            constant, value = entry.group(1), entry.group(2).split("//")[0].rstrip()
+            value = value.rstrip(",").rstrip()
+            check = SINGLE_QUOTED.match(value)
+            if check is not None:
+                found[check.group(1)] = (line, check.group(1), constant)
+                continue
+            if IDENTIFIER.match(value):
+                resolved = constants.get(value)
+                if resolved is None:
                     violations.add(
-                        f"{rel}:{number}",
-                        f"`{name}` is in wire_pin.declared_only_allowlist but is invoked here — "
-                        "a call to a route the pinned tree does not register is a defect to remove, "
-                        "not an exception to keep",
+                        f"{rel}:{line}",
+                        f"`{constant}` is bound to `{value}`, which is not a Gateway "
+                        "stream-protocol constant — extend the gate or write the literal",
                     )
+                    continue
+                found[resolved] = (line, resolved, f"{constant} ({value})")
+                continue
+            violations.add(
+                f"{rel}:{line}",
+                f"unparsed endpoint value for `{constant}`: {value!r}",
+            )
+        break
+    if not found:
+        violations.add(rel, f"extracted zero endpoint constants from {name}")
+    return found
 
 
 def pin_source_files() -> list[Path]:
@@ -319,7 +353,10 @@ def pin_endpoints(violations: Violations) -> tuple[dict[str, str], set[str], set
                     "@Remote decorator with no parsable decorated method — extend the gate",
                 )
                 continue
-            stream = decorator_argument is not None and STREAM_DECORATOR.search(decorator_argument) is not None
+            stream = (
+                decorator_argument is not None
+                and STREAM_DECORATOR.search(decorator_argument) is not None
+            )
             if stream:
                 export = method_name
             elif decorator_argument is not None:
@@ -339,15 +376,15 @@ def pin_endpoints(violations: Violations) -> tuple[dict[str, str], set[str], set
                 "`super(ctx, '<key>')` binding — extend the gate",
             )
     gateway_rel = GATEWAY_PROTOCOL.relative_to(REPO).as_posix()
-    if GATEWAY_PROTOCOL.exists():
-        constant = GATEWAY_CONST.search(GATEWAY_PROTOCOL.read_text(encoding="utf-8"))
-        if constant is None:
-            violations.add(gateway_rel, "no `REMOTE_EVENT_RESULT_ENDPOINT` constant — extend the gate")
-        else:
-            unary[constant.group(1)] = f"{gateway_rel} (REMOTE_EVENT_RESULT_ENDPOINT)"
-            contributing.add(GATEWAY_PROTOCOL)
-    else:
-        violations.add(gateway_rel, "Gateway stream-protocol.ts is missing")
+    constants = gateway_constants(violations)
+    if "REMOTE_EVENT_RESULT_ENDPOINT" in constants:
+        unary[constants["REMOTE_EVENT_RESULT_ENDPOINT"]] = (
+            f"{gateway_rel} (REMOTE_EVENT_RESULT_ENDPOINT)"
+        )
+        contributing.add(GATEWAY_PROTOCOL)
+    if "REMOTE_EVENT_STREAM_ENDPOINT" in constants:
+        streams.add(constants["REMOTE_EVENT_STREAM_ENDPOINT"])
+        contributing.add(GATEWAY_PROTOCOL)
     if not unary:
         violations.add(gateway_rel, "derived zero registered endpoints — extend the gate")
     return unary, streams, contributing
@@ -386,6 +423,38 @@ def submodule_head(violations: Violations) -> str | None:
     return result.stdout.strip()
 
 
+def allowlisted_invocation_violations(
+    client: dict[str, tuple[int, str, str]],
+    declared_only: dict[str, str],
+    violations: Violations,
+) -> None:
+    """Fail an allowlisted name that the wire layer actually invokes."""
+    if not declared_only:
+        return
+    sources = [
+        path
+        for path in ADAPTER_DIR.rglob("*.ts")
+        if path != CLIENT_REGISTRY
+    ]
+    for name in sorted(declared_only):
+        entry = client.get(name)
+        if entry is None:
+            continue
+        _line, _literal, constant = entry
+        reference = f"DSH_RPC_ENDPOINTS.{constant}"
+        literals = (f"'{name}'", f'"{name}"')
+        for path in sorted(sources):
+            rel = path.relative_to(REPO).as_posix()
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                if reference in line or any(literal in line for literal in literals):
+                    violations.add(
+                        f"{rel}:{number}",
+                        f"`{name}` is in wire_pin.declared_only_allowlist but is invoked here — "
+                        "a call to a route the pinned tree does not register is a defect to remove, "
+                        "not an exception to keep",
+                    )
+
+
 def coverage_block(violations: Violations) -> tuple[dict[str, object], dict[str, int]]:
     """Parse the machine-readable coverage block from docs/spec.md."""
     rel = SPEC.relative_to(REPO).as_posix()
@@ -403,6 +472,7 @@ def coverage_block(violations: Violations) -> tuple[dict[str, object], dict[str,
         return {}, {}
     block: dict[str, object] = {}
     line_of: dict[str, int] = {}
+    integer_keys = COUNT_KEYS + STREAM_KEYS
     for offset, line in enumerate(lines[begin + 1 : end], start=begin + 2):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -411,10 +481,10 @@ def coverage_block(violations: Violations) -> tuple[dict[str, object], dict[str,
             violations.add(f"{rel}:{offset}", f"coverage line is not `key = value`: {stripped}")
             continue
         key, value = (part.strip() for part in stripped.split("=", 1))
-        if key == "out-of-scope":
+        if key == OUT_OF_SCOPE:
             block[key] = [item.strip() for item in value.split(",") if item.strip()]
             line_of[key] = offset
-        elif key in COUNT_KEYS:
+        elif key in integer_keys:
             if not value.isdigit():
                 violations.add(f"{rel}:{offset}", f"coverage count `{key}` is not an integer: {value}")
             else:
@@ -422,9 +492,9 @@ def coverage_block(violations: Violations) -> tuple[dict[str, object], dict[str,
                 line_of[key] = offset
         else:
             violations.add(f"{rel}:{offset}", f"unknown coverage key `{key}`")
-    missing = [key for key in COUNT_KEYS if key not in block]
-    if "out-of-scope" not in block:
-        missing.append("out-of-scope")
+    missing = [key for key in integer_keys if key not in block]
+    if OUT_OF_SCOPE not in block:
+        missing.append(OUT_OF_SCOPE)
     if missing:
         violations.add(
             f"{rel}:{begin + 1}",
@@ -487,53 +557,47 @@ def privileged_endpoints(violations: Violations) -> set[str] | None:
 def test_double_violations(violations: Violations) -> None:
     """Fail if the adapter suite reintroduces a name-folding registry map."""
     if not ADAPTER_TEST_DIR.is_dir():
-        violations.add(ADAPTER_TEST_DIR.relative_to(REPO).as_posix(), "adapter test directory is missing")
+        violations.add(
+            ADAPTER_TEST_DIR.relative_to(REPO).as_posix(),
+            "adapter test directory is missing",
+        )
         return
     fold_name = re.compile(r"(?i)(legacy|variant|alias|fold|canonical).*(map|table|aliases)")
-    map_open = re.compile(r"(?:Map\s*<[^>]*>|<String\s*,[^>]*>)\s*(?==)|\bMap\s*<[^>]*>\s*\w+\s*=")
-    for path in sorted(ADAPTER_TEST_DIR.rglob("*.dart")):
+    map_literal = re.compile(r"new\s+Map\s*(?:<[^>]*>)?\s*\(")
+    constant_names = ("DSH_RPC_ENDPOINTS.", "DSH_STREAM_ENDPOINTS.")
+    for path in sorted(ADAPTER_TEST_DIR.rglob("*")):
+        if not path.is_file() or path.suffix not in {".ts", ".tsx"}:
+            continue
         rel = path.relative_to(REPO).as_posix()
         text = path.read_text(encoding="utf-8")
         lines = text.splitlines()
         for number, line in enumerate(lines, start=1):
-            for name in re.findall(r"\b(\w+)\s*=", line):
+            for name in re.findall(r"\b([A-Za-z_$][\w$]*)\s*=", line):
                 if fold_name.search(name):
                     violations.add(
                         f"{rel}:{number}",
-                        f"`{name}` looks like a name-folding registry map; the fake host must accept "
-                        "exactly the DshRpcEndpoints names, not fold variants",
+                        f"`{name}` looks like a name-folding registry map; the fake host must "
+                        "accept exactly the wire-endpoint constants, not fold variants",
                     )
-        for match in map_open.finditer(text):
-            brace = text.find("{", match.end())
-            if brace == -1:
-                continue
-            depth, cursor = 0, brace
-            while cursor < len(text):
-                if text[cursor] == "{":
-                    depth += 1
-                elif text[cursor] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                cursor += 1
-            literal = text[brace : cursor + 1]
-            line_number = text.count("\n", 0, match.start()) + 1
-            if "DshRpcEndpoints." in literal and re.search(r"'[A-Za-z0-9_$.-]+/[A-Za-z0-9_$.-]+'", literal):
+        for match in map_literal.finditer(text):
+            start = text.index("(", match.start())
+            body, _end = enclosed(text, start, "(", ")")
+            if any(name in body for name in constant_names) and WIRE_LITERAL.search(body):
                 violations.add(
-                    f"{rel}:{line_number}",
-                    "map literal mixes DshRpcEndpoints constants with wire-name string literals — "
-                    "a folding double hides rpc_map.dart renames",
+                    f"{rel}:{text.count(chr(10), 0, match.start()) + 1}",
+                    "map literal mixes endpoint constants with wire-name string literals — "
+                    "a folding double hides wire-endpoints.ts renames",
                 )
         for number, line in enumerate(lines, start=1):
             case = re.match(r"\s*case\s+'([A-Za-z0-9_$.-]+/[A-Za-z0-9_$.-]+)'", line)
             if case is None:
                 continue
             window = "\n".join(lines[max(0, number - 3) : number + 2])
-            if "DshRpcEndpoints." in window:
+            if any(name in window for name in constant_names):
                 violations.add(
                     f"{rel}:{number}",
-                    f"`case '{case.group(1)}'` folds a wire-name literal onto DshRpcEndpoints — "
-                    "the fake host must reject undeclared names instead",
+                    f"`case '{case.group(1)}'` folds a wire-name literal onto an endpoint "
+                    "constant — the fake host must reject undeclared names instead",
                 )
 
 
@@ -543,7 +607,9 @@ def check(print_digest: bool = False) -> int:
     wire_pin: dict[str, object] = manifest.get("wire_pin", {})
     declared_only: dict[str, str] = wire_pin.get("declared_only_allowlist", {})  # type: ignore[assignment]
 
-    client = client_endpoints(violations)
+    constants = gateway_constants(violations)
+    client_unary = client_registry("DSH_RPC_ENDPOINTS", constants, violations)
+    client_streams = client_registry("DSH_STREAM_ENDPOINTS", constants, violations)
     upstream, streams, contributing = pin_endpoints(violations)
     digest = registration_digest(contributing)
 
@@ -556,29 +622,38 @@ def check(print_digest: bool = False) -> int:
         print(digest)
         return 0
 
+    registry_rel = CLIENT_REGISTRY.relative_to(REPO).as_posix()
+
     # -- 1. registry <-> registry ------------------------------------------
-    for name, (line, _constant) in sorted(client.items()):
+    for name, (line, _literal, _constant) in sorted(client_unary.items()):
         if name in upstream:
             if name in declared_only:
                 violations.add(
-                    f"{CLIENT_REGISTRY.relative_to(REPO).as_posix()}:{line}",
+                    f"{registry_rel}:{line}",
                     f"`{name}` is allowlisted as declared-only but the pin registers it at "
                     f"{upstream[name]} — drop the wire_pin.declared_only_allowlist entry",
                 )
         elif name not in declared_only:
             violations.add(
-                f"{CLIENT_REGISTRY.relative_to(REPO).as_posix()}:{line}",
+                f"{registry_rel}:{line}",
                 f"`{name}` is registered nowhere under reference/deepseek-harness and is not in "
                 "wire_pin.declared_only_allowlist",
             )
+    for name, (line, _literal, _constant) in sorted(client_streams.items()):
+        if name not in streams:
+            violations.add(
+                f"{registry_rel}:{line}",
+                f"stream `{name}` is not registered under reference/deepseek-harness — "
+                "the mux stream set moved; extend the gate before trusting the client",
+            )
     for name in sorted(declared_only):
-        if name not in client:
+        if name not in client_unary:
             violations.add(
                 "scripts/gates_manifest.json:wire_pin.declared_only_allowlist",
-                f"`{name}` is allowlisted but no DshRpcEndpoints constant declares it — "
+                f"`{name}` is allowlisted but no DSH_RPC_ENDPOINTS constant declares it — "
                 "remove or fix the entry",
             )
-    allowlisted_invocation_violations(client, declared_only, violations)
+    allowlisted_invocation_violations(client_unary, declared_only, violations)
 
     # -- 2. pin identity ---------------------------------------------------
     pin_rel = PIN_README.relative_to(REPO).as_posix()
@@ -613,36 +688,38 @@ def check(print_digest: bool = False) -> int:
     # -- 3. privileged / loopback classification ---------------------------
     block, block_line = coverage_block(violations)
     privileged = privileged_endpoints(violations)
-    out_of_scope = [str(name) for name in block.get("out-of-scope", [])]
+    out_of_scope = [str(name) for name in block.get(OUT_OF_SCOPE, [])]
     spec_rel = SPEC.relative_to(REPO).as_posix()
     for name in out_of_scope:
         if name not in upstream:
             violations.add(spec_rel, f"out-of-scope `{name}` is registered nowhere in the pinned tree")
-        if name in client:
+        if name in client_unary:
             violations.add(
                 f"{spec_rel}: coverage block",
-                f"out-of-scope `{name}` is wired by DshRpcEndpoints — drop it from the out-of-scope list "
+                f"out-of-scope `{name}` is wired by DSH_RPC_ENDPOINTS — drop it from the out-of-scope list "
                 "or stop declaring it",
             )
     if privileged:
         for name in sorted(privileged):
-            if name not in client and name not in out_of_scope:
+            if name not in client_unary and name not in out_of_scope:
                 violations.add(
                     "reference/deepseek-harness: packages/client/connection/src",
-                    f"privileged method `{name}` is neither wired by DshRpcEndpoints nor named in "
+                    f"privileged method `{name}` is neither wired by DSH_RPC_ENDPOINTS nor named in "
                     f"{spec_rel}'s out-of-scope list",
                 )
 
     # -- 4. derived doc counts --------------------------------------------
-    identical = sorted(set(client) & set(upstream))
-    missing = sorted(set(upstream) - set(client))
-    client_only = sorted(set(client) - set(upstream))
-    derived = {
-        "declared": len(client),
+    identical = sorted(set(client_unary) & set(upstream))
+    missing = sorted(set(upstream) - set(client_unary))
+    client_only = sorted(set(client_unary) - set(upstream))
+    derived: dict[str, int] = {
+        "declared": len(client_unary),
         "upstream": len(upstream),
         "identical": len(identical),
         "missing": len(missing),
         "client-only": len(client_only),
+        "streams-declared": len(client_streams),
+        "streams-upstream": len(streams),
     }
     if README.exists():
         readme_text = README.read_text(encoding="utf-8")
@@ -654,7 +731,10 @@ def check(print_digest: bool = False) -> int:
             )
         else:
             line = readme_text.count("\n", 0, coverage.start()) + 1
-            if (int(coverage.group(1)), int(coverage.group(2))) != (derived["identical"], derived["upstream"]):
+            if (int(coverage.group(1)), int(coverage.group(2))) != (
+                derived["identical"],
+                derived["upstream"],
+            ):
                 violations.add(
                     f"{README.relative_to(REPO).as_posix()}:{line}",
                     f"states {coverage.group(1)} of {coverage.group(2)} but the registries give "
@@ -662,7 +742,7 @@ def check(print_digest: bool = False) -> int:
                 )
     else:
         violations.add(README.relative_to(REPO).as_posix(), "README is missing")
-    for key in COUNT_KEYS:
+    for key in COUNT_KEYS + STREAM_KEYS:
         recorded = block.get(key)
         if isinstance(recorded, int) and recorded != derived[key]:
             violations.add(
@@ -683,7 +763,8 @@ def check(print_digest: bool = False) -> int:
         "WIRE-PIN GATE: CLEAN "
         f"(declared {derived['declared']}, upstream {derived['upstream']}, "
         f"identical {derived['identical']}, missing {derived['missing']}, "
-        f"client-only {derived['client-only']}, streams {len(streams)}, "
+        f"client-only {derived['client-only']}, "
+        f"streams {derived['streams-declared']}/{derived['streams-upstream']}, "
         f"privileged-set {privileged_note})"
     )
     return 0

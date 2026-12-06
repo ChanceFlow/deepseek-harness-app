@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Run anything in the CI toolchain image — this repository's local toolchain.
 #
-# No JDK, Flutter, Android SDK, pub cache or Gradle cache is installed on the
+# No JDK, Node, Android SDK, pnpm store or Gradle cache is installed on the
 # machine. The toolchain lives in the image CI also uses
-# (docker/flutter-android.Dockerfile), and this script is how a workstation
-# reaches it. That is the point: the gates and your keyboard run the same
-# toolchain by construction instead of by agreement.
+# (docker/rn-android.Dockerfile), and this script is how a workstation reaches
+# it. That is the point: the gates and your keyboard run the same toolchain by
+# construction instead of by agreement.
 #
-#   scripts/container.sh flutter analyze
-#   scripts/container.sh flutter test app/test
-#   scripts/container.sh dart format --output=none --set-exit-if-changed .
+#   scripts/container.sh pnpm --dir mobile install --frozen-lockfile
+#   scripts/container.sh pnpm --dir mobile run test
+#   scripts/container.sh pnpm --dir mobile run lint
 #   scripts/container.sh python3 scripts/verify_all.py code
+#   scripts/container.sh pnpm --dir mobile exec expo prebuild --platform android --clean
+#   scripts/container.sh bash -lc 'cd mobile/android && ./gradlew :app:compileDebugKotlin'
 #
 # The repository is mounted at its own path, so relative paths and the
 # reference submodule resolve exactly as they do outside, and the working
@@ -24,10 +26,19 @@
 # Egress: export HTTP_PROXY / HTTPS_PROXY / NO_PROXY before calling when this
 # host needs a proxy. They are passed through, except that a proxy on the host's
 # own loopback is rewritten — see the block below.
+#
+# Build inputs (DSH_BASE_URL, DSH_APP_VERSION, DSH_TELEMETRY_ENABLED, the
+# DSH_KEYSTORE_* release-signing pair, and the debug instrumentation hooks) are
+# forwarded from your environment when set, so a release build can be rehearsed
+# with exactly the variables the workflow exports:
+#
+#   DSH_APP_VERSION=0.4.0 DSH_BUILD_NUMBER=401 DSH_TELEMETRY_ENABLED=false \
+#     DSH_KEYSTORE_FILE=/tmp/k.jks DSH_KEYSTORE_PASSWORD=… DSH_KEY_ALIAS=… \
+#     DSH_KEY_PASSWORD=… scripts/container.sh bash -lc 'cd mobile/android && ./gradlew assembleRelease'
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE="${DSH_CI_IMAGE:-localhost/flutter-3.47-android:latest}"
+IMAGE="${DSH_CI_IMAGE:-localhost/rn-android:latest}"
 
 if [ "$#" -eq 0 ]; then
   echo "usage: $(basename "$0") <command> [args...]" >&2
@@ -36,17 +47,17 @@ fi
 
 if ! podman image exists "$IMAGE" && [ -z "${DSH_CI_IMAGE:-}" ]; then
   # Which local reference holds this image is not fixed. A local build tags it
-  # `localhost/flutter-3.47-android:latest`; the runner pulls the published
-  # reference its label pins and leaves the image under that name instead, with
-  # no tag at all — podman renders that as `<none>`, which is not a reference
-  # anything can run. The bytes are the same either way, so take whichever of
-  # the two this machine actually has instead of telling a workstation to
-  # rebuild what is already on disk.
+  # `localhost/rn-android:latest`; the runner pulls the published reference its
+  # label pins and leaves the image under that name instead, with no tag at all
+  # — podman renders that as `<none>`, which is not a reference anything can
+  # run. The bytes are the same either way, so take whichever of the two this
+  # machine actually has instead of telling a workstation to rebuild what is
+  # already on disk.
   # No early exit here and no `head`: `set -o pipefail` above turns the SIGPIPE
   # either would hand the producer into this script's own failure, which is how
   # an earlier version of this block exited 141 saying nothing at all.
   matches=$(podman images --format '{{.Repository}} {{.Tag}} {{.Digest}}' \
-    | awk '$1 ~ /(^|\/)flutter-android$/ {
+    | awk '$1 ~ /(^|\/)rn-android$/ {
              if ($2 != "<none>") print $1 ":" $2;
              else if ($3 != "") print $1 "@" $3;
            }')
@@ -100,11 +111,33 @@ unset _var _val _new
 # memory and javac's file descriptors are too small to build this project.
 TTY=(); [ -t 0 ] && TTY=(-t)
 
+# The build inputs a workflow exports for `expo prebuild` and the release
+# Gradle build. Each `--env NAME` forwards the host value only when the host
+# sets it, so an unset variable stays unset inside the container (and the app
+# config falls back exactly as it does in CI).
+ENV_ARGS=(
+  --env HTTP_PROXY --env HTTPS_PROXY --env http_proxy --env https_proxy
+  --env NO_PROXY --env no_proxy
+  --env DSH_BASE_URL
+  --env DSH_APP_VERSION
+  --env DSH_TELEMETRY_ENABLED
+  --env DSH_DEBUG_OTLP_URL
+  --env DSH_SOURCE_COMMIT
+  --env DSH_SOURCE_REPO
+  --env DSH_BUILD_NUMBER
+  --env DSH_ANDROID_VERSION_CODE_FLOOR
+  --env DSH_KEYSTORE_FILE
+  --env DSH_KEYSTORE_PASSWORD
+  --env DSH_KEY_ALIAS
+  --env DSH_KEY_PASSWORD
+  --env DSH_E2E_URL
+  --env DSH_TEST_CONCURRENCY
+)
+
 exec podman run --rm -i "${TTY[@]}" \
   --shm-size=1g \
   --ulimit nofile=65536:65536 \
   --volume "$REPO:$REPO" \
   --workdir "$WORKDIR" \
-  --env HTTP_PROXY --env HTTPS_PROXY --env http_proxy --env https_proxy \
-  --env NO_PROXY --env no_proxy \
+  "${ENV_ARGS[@]}" \
   "$IMAGE" "$@"

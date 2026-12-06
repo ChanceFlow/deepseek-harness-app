@@ -1,0 +1,12 @@
+{
+  "name": "dsh-host-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local Expo module: the thin native capabilities the DSH mobile shell needs (keep-alive service, system notifications, network monitor, exit diagnostics, battery exemption, per-host trusted TLS, telemetry, legacy migration).",
+  "main": "index.ts",
+  "types": "index.ts",
+  "license": "MIT",
+  "peerDependencies": {
+    "expo": "*"
+  }
+}

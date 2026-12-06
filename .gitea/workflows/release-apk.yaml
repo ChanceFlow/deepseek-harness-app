@@ -1,10 +1,10 @@
-# APK release pipeline — builds the signed release APK and publishes it
-# as a Gitea Release attachment (the primary distribution channel), then
-# mirrors the artifact to the public GitHub repo
-# (ChanceFlow/deepseek-harness-app — the shared-history public source).
-# The GitHub release body is sanitized by contract: no Gitea URLs, no PR
-# links, no DSH_BASE_URL (a dispatch-supplied endpoint would publish the
-# operator's addressing; the loopback default is not release-facing
+# APK release pipeline — generates the Android project from the Expo config,
+# builds the signed release APKs and publishes them as Gitea Release
+# attachments (the primary distribution channel), then mirrors the artifacts to
+# the public GitHub repo (ChanceFlow/deepseek-harness-app — the shared-history
+# public source). The GitHub release body is sanitized by contract: no Gitea
+# URLs, no PR links, no DSH_BASE_URL (a dispatch-supplied endpoint would
+# publish the operator's addressing; the loopback default is not release-facing
 # either), no commit field.
 #
 # Naming standard (industry / SemVer 2.0):
@@ -16,9 +16,7 @@
 #                                            is the latest STABLE v* tag with
 #                                            its patch bumped (v0.0.2 -> 0.0.3)
 #   - artifacts:       dsh-android-<versionName>-<abi>.apk (+ .sha256 sidecar),
-#                      one per ABI (arm64-v8a, armeabi-v7a, x86_64), plus the
-#                      downloadable ASR runtime per ABI
-#                      (asr-runtime-<sherpaVersion>-<abi>-<lib>.so)
+#                      one per ABI (arm64-v8a, armeabi-v7a, x86_64)
 #   - release titles:  DSH Android <versionName>
 #   - dev channel:     rolling prerelease on the tag `dev` (no `v`
 #     prefix — deliberately outside the `v*` tag trigger, so the
@@ -32,11 +30,12 @@
 #     and linked to their pull requests — followed by the artifact
 #     metadata block.
 #
-# Runs on `flutter-android-ctr`, a CONTAINER label: the build happens inside the
-# image built from docker/flutter-android.Dockerfile, which carries Flutter
-# 3.47.1, the Android SDK, JDK 17 and the Gradle build cache its own warmup
-# build produced. The runner machine supplies CPU and the podman socket; it
-# needs no JDK, Flutter, Android SDK, ~/.gradle or ~/.pub-cache. Decision:
+# Runs on `rn-android-ctr`, a CONTAINER label: the build happens inside the
+# image built from docker/rn-android.Dockerfile, which carries Node 24.22.3,
+# pnpm 11.20.0, JDK 17, the Android SDK (compileSdk 37 / build-tools 37.0.0 /
+# NDK 27.1.12297006) and the pnpm-store + Gradle build-cache snapshot its own
+# warmup build produced. The runner machine supplies CPU and the podman socket;
+# it needs no JDK, Node, Android SDK, ~/.gradle or pnpm store. Decision:
 # .agents/notes/implemented/process/2026-09-11-container-ci-runner.md
 # Tooling contract lives in the process note
 # .agents/notes/implemented/process/2026-08-20-apk-release-ci.md.
@@ -75,8 +74,8 @@ defaults:
 
 jobs:
   build:
-    runs-on: flutter-android-ctr
-    timeout-minutes: 90
+    runs-on: rn-android-ctr
+    timeout-minutes: 120
     env:
       HTTP_PROXY: ${{ vars.EGRESS_PROXY }}
       HTTPS_PROXY: ${{ vars.EGRESS_PROXY }}
@@ -86,20 +85,25 @@ jobs:
       # stay direct: the proxied route to them resets the connection mid-body.
       NO_PROXY: gitea,localhost,127.0.0.1
       no_proxy: gitea,localhost,127.0.0.1
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_GIT_STATUS: '1'
     steps:
-      - name: Checkout
+      - name: Checkout (with reference submodule)
         uses: actions/checkout@v4
         with:
           # The resolve step reads the latest stable v* tag to derive the
-          # next alpha version; a shallow clone has none.
+          # next alpha version; a shallow clone has none. The reference
+          # submodule is a build input: `pnpm install`'s postinstall
+          # regenerates the dsh client bundles from it.
           fetch-depth: 0
+          submodules: recursive
 
-      # No cache step: the image carries the Gradle build cache its own warmup
-      # build produced, and a job container gets a fresh layer of task outputs
-      # on top of it. A restore step here would move the same bytes the image
-      # already holds — measured on the host path as 2.6 GB and 100 s for
-      # nothing. A cache step belongs here only if the image stops being
-      # rebuilt, which is what keeps that snapshot close to the code.
+      # No cache step: the image carries the pnpm store and the Gradle build
+      # cache its own warmup build produced, and a job container gets a fresh
+      # layer of task outputs on top of it. A restore step here would move the
+      # same bytes the image already holds. A cache step belongs here only if
+      # the image stops being rebuilt, which is what keeps that snapshot close
+      # to the code.
 
       # The signed artifact is the one nobody can re-check by hand, and it is
       # built by whatever image the label resolves to. The image states its own
@@ -138,7 +142,7 @@ jobs:
           # classifier as scripts/gen_release_notes.py): prerelease
           # versions report, stable versions are compiled out
           # (DSH_TELEMETRY_ENABLED=false folds the gate at compile time,
-          # so the AOT build tree-shakes the telemetry chain to zero
+          # so the release build tree-shakes the telemetry chain to zero
           # residue in stable APKs).
           if grep -qE -- '-(alpha|beta|rc|dev)[.]?[0-9]*$' <<< "$VERSION"; then
             echo "telemetry=true" >> "$GITHUB_OUTPUT"
@@ -146,42 +150,62 @@ jobs:
             echo "telemetry=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Pub get (workspace)
-        working-directory: flutter
-        # A stalled resolve never times out on its own: this step once hung for
-        # 1h49m and held the single runner while every PR queued behind it.
+      # The Android build define contract — the same set in the GitHub mirror
+      # and in metadata/com.deepseek.harness.app.yml: DSH_BASE_URL is
+      # addressing, DSH_APP_VERSION is provenance, DSH_SOURCE_COMMIT/REPO name
+      # the tree the artifact came from, DSH_BUILD_NUMBER is the versionCode
+      # input, and DSH_TELEMETRY_ENABLED rides the channel (prerelease true,
+      # stable false). See .agents/notes/implemented/process/
+      # 2026-09-11-android-release-build-contract.md.
+      #
+      # They are exported into the job environment rather than repeated on each
+      # command because both halves of the build read them: `app.config.ts`
+      # stamps `extra` and the Android version at `expo prebuild`, and the
+      # config plugin's generated Gradle contract reads the same values again
+      # at Gradle configure time.
+      - name: Export build defines
+        run: |
+          set -eu
+          {
+            echo "DSH_BASE_URL=${{ inputs.dsh_base_url || 'http://127.0.0.1:3080' }}"
+            echo "DSH_APP_VERSION=${{ steps.ver.outputs.version }}"
+            echo "DSH_TELEMETRY_ENABLED=${{ steps.ver.outputs.telemetry }}"
+            echo "DSH_SOURCE_COMMIT=$GITHUB_SHA"
+            echo "DSH_SOURCE_REPO=$GITHUB_REPOSITORY"
+            echo "DSH_BUILD_NUMBER=$GITHUB_RUN_NUMBER"
+          } >> "$GITHUB_ENV"
+
+      # Resolution happens exactly here, once, at a named step, and bounded:
+      # a stalled resolve never times out on its own (it once held the single
+      # runner for 1h49m while every PR queued behind it). With the
+      # node_modules state settled up front, `expo prebuild` and the gates'
+      # own implicit installs become no-ops that never touch the network.
+      - name: Install dependencies
         run: |
           for attempt in 1 2 3; do
-            timeout 240 flutter pub get && exit 0
-            echo "pub resolve attempt $attempt stalled or failed; retrying"
+            timeout 900 pnpm --dir mobile install --frozen-lockfile \
+            --store-dir /root/.local/share/pnpm/store && exit 0
+            echo "pnpm install attempt $attempt stalled or failed; retrying"
             sleep 5
           done
           exit 1
 
-      - name: Analyze (fail before the slow build)
-        working-directory: flutter
-        run: flutter analyze
-
       # A signed artifact is the one output that cannot be withdrawn once a
-      # user has installed it, so the release build runs the whole suite
-      # itself instead of trusting that CI passed on the same tree. The
-      # real-host e2e test self-skips without DSH_E2E_URL, as it does in CI.
+      # user has installed it, so the release build runs the suite itself
+      # instead of trusting that CI passed on the same tree. The command is
+      # the same `pnpm --dir mobile run test` the merge gate's aggregate runs,
+      # so the two can never disagree about what "green" means here.
       - name: Test (the signed artifact must be green)
-        working-directory: flutter
         run: |
-          flutter test app/test packages/domain/test packages/network/test \
-            packages/harness_adapter/test packages/dev/test \
-            packages/asr/test
+          pnpm --dir mobile run test
 
       # Gradle's JVM reads its proxy route from gradle.properties systemProp
-      # lines and ignores the HTTP_PROXY env above it — unlike curl and pub, it
-      # has no env-proxy fallback. That file in the image was written by the
-      # image build with whatever egress that build had, so it is rewritten here
-      # from the live variable: an address left behind by a route that has since
-      # moved takes every egress download with it and disables the Google
-      # repository with no compile error anywhere. Rewrite host and port from the
-      # repo's EGRESS_PROXY var so the value Gradle uses is always the live one;
-      # drop the proxy lines entirely when the var is absent.
+      # lines and ignores the HTTP_PROXY env above it — unlike curl and pnpm,
+      # it has no env-proxy fallback. That file in the image was written by the
+      # image build with whatever egress that build had, so it is rewritten
+      # here from the live variable: an address left behind by a route that has
+      # since moved takes every egress download with it and disables the Google
+      # repository with no compile error anywhere.
       - name: Align Gradle proxy with EGRESS_PROXY
         env:
           EGRESS: ${{ vars.EGRESS_PROXY }}
@@ -211,16 +235,28 @@ jobs:
             done
           done
           echo "Gradle proxy set to $HOST:$PORT"
-          cat "$GP"
 
-      # Android build define contract — the same set in the GitHub mirror and
-      # in metadata/com.deepseek.harness.app.yml: cronetHttpNoPlay=true is
-      # mandatory, DSH_BASE_URL is addressing, DSH_APP_VERSION is provenance,
-      # and DSH_TELEMETRY_ENABLED rides the channel (prerelease true, stable
-      # false). See .agents/notes/implemented/process/
-      # 2026-09-11-android-release-build-contract.md.
+      # The generated android/ tree is not committed (mobile/.gitignore); the
+      # config plugin in mobile/plugins/withDshAndroidBuild is its only writer.
+      # It reads the exported defines above, so the generated Gradle project
+      # carries this build's versionCode/versionName and the build's signing
+      # contract.
+      - name: Prebuild Android project
+        run: pnpm --dir mobile exec expo prebuild --platform android --clean --no-install
+
+      # The native modules' own unit tests before packaging: a JUnit failure
+      # here must fail the release, not ship inside a signed APK. This is also
+      # part of the merge gate's android job, so a local pass predicts CI.
+      - name: Gradle unit tests
+        working-directory: mobile/android
+        run: ./gradlew --console=plain :dsh-host-core:testDebugUnitTest
+
+      # Per-ABI APKs: a universal release carries all three ABI copies of the
+      # native libraries and measured 161 MB on the Flutter channel. A phone
+      # installs exactly one ABI. AGP's split mechanism produces
+      # `app-<abi>-release.apk` under `build/outputs/apk/release/`.
       - name: Build signed release APK
-        working-directory: flutter/app
+        working-directory: mobile/android
         env:
           DSH_KEYSTORE_FILE: /tmp/dsh-release.keystore
           DSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -228,19 +264,9 @@ jobs:
           DSH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           printf '%s' "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > "$DSH_KEYSTORE_FILE"
-          # Per-ABI APKs: a universal release carries all three ABI copies of
-          # the native libraries and measured 161 MB, of which 2 MB is
-          # everything that is not `lib/`. A phone installs exactly one ABI.
-          flutter build apk --release --split-per-abi \
-            --dart-define=cronetHttpNoPlay=true \
-            --dart-define=DSH_BASE_URL="${{ inputs.dsh_base_url || 'http://127.0.0.1:3080' }}" \
-            --dart-define=DSH_APP_VERSION="${{ steps.ver.outputs.version }}" \
-            --dart-define=DSH_TELEMETRY_ENABLED="${{ steps.ver.outputs.telemetry }}" \
-            --dart-define=DSH_SOURCE_COMMIT="$GITHUB_SHA" \
-            --dart-define=DSH_SOURCE_REPO="$GITHUB_REPOSITORY" \
-            --dart-define=DSH_BUILD_NUMBER="$GITHUB_RUN_NUMBER" \
-            --build-name="${{ steps.ver.outputs.version }}" \
-            --build-number="$GITHUB_RUN_NUMBER"
+          # `assembleRelease` is the whole packaged artifact: JS bundle via
+          # Metro, Hermes compilation, native AGP packaging and the split.
+          ./gradlew --console=plain assembleRelease
           rm -f "$DSH_KEYSTORE_FILE"
 
       - name: Generate changelog
@@ -260,16 +286,15 @@ jobs:
       - name: Stage artifacts
         id: stage
         run: |
-          # Flutter names a split APK `app-<abi>-release.apk`
-          # (flutter_tools `android/gradle.dart` `_apkFilesFor`); a missing one
-          # is a hard error rather than a release with an ABI hole.
+          # AGP names a split APK `app-<abi>-release.apk`; a missing one is a
+          # hard error rather than a release with an ABI hole.
           set -eu
-          OUT=flutter/app/build/app/outputs/flutter-apk
+          OUT=mobile/android/app/build/outputs/apk/release
           VERSION="${{ steps.ver.outputs.version }}"
           STAGE=/tmp/dsh-apks
           rm -rf "$STAGE" && mkdir -p "$STAGE"
           : > "$STAGE/hashes.md"
-          for abi in arm64-v8a armeabi-v7a x86_64; do
+          for abi in armeabi-v7a arm64-v8a x86_64; do
             SRC="$OUT/app-$abi-release.apk"
             if [[ ! -f "$SRC" ]]; then
               echo "::error::missing split artifact $SRC"
@@ -287,30 +312,6 @@ jobs:
           APK="dsh-android-$VERSION-arm64-v8a.apk"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
           echo "sha256=$(cut -d' ' -f1 "$STAGE/$APK.sha256")" >> "$GITHUB_OUTPUT"
-
-          # The on-device ASR runtime is downloaded, not bundled: the APK
-          # excludes these libraries and the app fetches the pair matching its
-          # own ABI from this release (`packages/asr` AsrRuntimeManager, whose
-          # manifest pins the sizes and hashes regenerated from the same
-          # packages this step copies). Served raw, so the bytes the app
-          # verifies are the bytes it maps.
-          PUB="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev"
-          SHERPA="$(basename "$(ls -d "$PUB"/sherpa_onnx-* | head -1)")"
-          SHERPA="${SHERPA#sherpa_onnx-}"
-          for pair in \
-            "arm64-v8a:sherpa_onnx_android_arm64" \
-            "armeabi-v7a:sherpa_onnx_android_armeabi" \
-            "x86_64:sherpa_onnx_android_x86_64"; do
-            abi="${pair%%:*}"
-            pkg="${pair##*:}"
-            jni="$(ls -d "$PUB/$pkg"-*/android/src/main/jniLibs/"$abi" | head -1)"
-            for lib in libonnxruntime.so libsherpa-onnx-c-api.so; do
-              NAME="asr-runtime-$SHERPA-$abi-$lib"
-              cp "$jni/$lib" "$STAGE/$NAME"
-              printf -- '- `%s` sha256: `%s`\n' "$NAME" \
-                "$(sha256sum "$STAGE/$NAME" | cut -d' ' -f1)" >> "$STAGE/hashes.md"
-            done
-          done
           ls -1 "$STAGE"
 
       - name: Publish Gitea Release
@@ -390,7 +391,7 @@ jobs:
             | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
           # The staging directory also holds hashes.md (the body's artifact
           # list); the glob names the upload set explicitly.
-          for f in /tmp/dsh-apks/*.apk /tmp/dsh-apks/*.so /tmp/dsh-apks/*.sha256; do
+          for f in /tmp/dsh-apks/*.apk /tmp/dsh-apks/*.sha256; do
             name=$(basename "$f")
             curl -sf -X POST "$API/releases/$REL_ID/assets?name=$name" -H "$AUTH" \
               -F "attachment=@$f" >/dev/null
@@ -401,13 +402,12 @@ jobs:
         env:
           GH_PUB_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
           # The LAN egress proxy resets large request bodies (measured at
-          # ~16 MB in on the old 139 MB universal-APK upload; the split
-          # artifacts are well under that) while small JSON API calls sail
-          # through — a mid-stream reset is the empty-shadow-release failure
-          # this step's hard-fail exists to catch. GitHub is reachable
-          # directly from the runner network, so this step runs proxy-less;
-          # clearing every proxy variable beats fighting the NO_PROXY list the
-          # job sets above.
+          # ~16 MB in on the old universal-APK upload; the split artifacts are
+          # well under that) while small JSON API calls sail through — a
+          # mid-stream reset is the empty-shadow-release failure this step's
+          # hard-fail exists to catch. GitHub is reachable directly from the
+          # runner network, so this step runs proxy-less; clearing every proxy
+          # variable beats fighting the NO_PROXY list the job sets above.
           HTTP_PROXY: ""
           HTTPS_PROXY: ""
           http_proxy: ""
@@ -477,7 +477,7 @@ jobs:
               echo "::warning::GitHub shadow release creation failed - Gitea release is already published"
               exit 0
             }
-          for f in /tmp/dsh-apks/*.apk /tmp/dsh-apks/*.so /tmp/dsh-apks/*.sha256; do
+          for f in /tmp/dsh-apks/*.apk /tmp/dsh-apks/*.sha256; do
             NAME=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$(basename "$f")")
             # Hard fail on an upload miss: the whole point of the shadow
             # release is the artifact, and a soft warning is exactly how the

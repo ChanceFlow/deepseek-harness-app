@@ -1,11 +1,4 @@
 {
   "version": 1,
-  "skills": {
-    "flutter-dart": {
-      "source": "flutter/agent-plugins",
-      "sourceType": "github",
-      "skillPath": "skills/flutter-dart/SKILL.md",
-      "note": "Consolidated single-entrypoint skill with 22 modular topic guides in references/"
-    }
-  }
+  "skills": {}
 }
