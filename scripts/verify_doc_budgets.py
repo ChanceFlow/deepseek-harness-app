@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 MANIFEST = REPO / "scripts" / "gates_manifest.json"
-SKIP_DIR_NAMES = {".git", ".dart_tool", ".gradle", "build"}
+SKIP_DIR_NAMES = {".git", ".dart_tool", ".gradle", "build", ".dsh-upstream", ".expo", "node_modules"}
 
 
 def word_count(path: Path) -> int:

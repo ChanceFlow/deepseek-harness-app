@@ -1,0 +1,37 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The module posts local notifications; Android 13+ gates them on the
+         runtime permission, which requestNotificationPermission asks for. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- startNetworkMonitor reports the default network returning after a
+         screen unlock, a Wi-Fi/cellular handover or a Doze exit. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- The keep-alive foreground service: specialUse is the type it starts
+         with on API 34+ (a persistent user-session connection, so Android 15's
+         dataSync budget does not apply); dataSync is declared for the API
+         29-33 devices that have no specialUse. The partial wake lock keeps the
+         CPU alive with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- The battery-exemption dialog is only exported to callers holding this
+         permission; without it the request call reports false instead of
+         pretending the dialog opened. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+
+    <application>
+        <!-- Declared here so Expo autolinking merges it into the app manifest:
+             the service is started only through DshKeepAliveService.start,
+             never by the system, and stopWithTask keeps it (and its row) from
+             outliving the task the user dismissed. -->
+        <service
+            android:name="expo.modules.dshhostcore.keepalive.DshKeepAliveService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Maintains the persistent connection to the user's own DeepSeek Harness host while agent work is in flight." />
+        </service>
+    </application>
+</manifest>

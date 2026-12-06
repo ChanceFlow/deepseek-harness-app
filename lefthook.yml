@@ -4,8 +4,15 @@
 #
 # Jobs mirror the repo's historical bash hooks (see the leak-scan and
 # identity-guard agent notes): identity guard and the staged/push leak scans
-# keep their semantics and escape hatches, now orchestrated here. dart format
-# runs as an auto-fixing checkpoint (stage_fixed re-stages its changes).
+# keep their semantics and escape hatches, now orchestrated here. The mobile
+# workspace's oxlint runs as an auto-fixing checkpoint (stage_fixed re-stages
+# its changes), and check_ts_boundaries.py holds the React Native module
+# boundary that the Flutter import gate used to.
+#
+# Both lint jobs need `mobile/node_modules` on the machine that commits:
+# `pnpm --dir mobile install --frozen-lockfile` once per checkout. The image
+# (scripts/container.sh) is for running the toolchain without installing it;
+# the hooks are the one place that expects the working copy's own install.
 
 pre-commit:
   jobs:
@@ -15,22 +22,30 @@ pre-commit:
     - name: leak scan (staged)
       run: bash scripts/git-hooks/scan-staged.sh
 
-    - name: dart format (staged, auto-fix)
-      glob: '**/*.dart'
-      run: bash scripts/git-hooks/dart-format.sh --fix {staged_files}
+    # Lefthook skips a job whose glob matches no staged file, so a commit that
+    # touches no TypeScript never pays for a lint run.
+    - name: oxlint (staged, auto-fix)
+      glob: 'mobile/**/*.{ts,tsx}'
+      run: bash scripts/git-hooks/oxlint-staged.sh {staged_files}
       stage_fixed: true
 
     - name: whitespace (staged)
       run: git diff --cached --check
 
-    - name: import gate (dart staged)
-      glob: '**/*.dart'
-      run: python3 scripts/check_dart_imports.py
+    # The boundary is absolute in the app too (see AGENTS.md "Module
+    # boundaries"): the React Native shell may not import host internals, and
+    # the local Expo modules stay leaves. A staged diff is where a stray import
+    # is cheapest to catch.
+    - name: TS module boundaries (mobile staged)
+      glob: 'mobile/**/*.{ts,tsx}'
+      run: python3 scripts/check_ts_boundaries.py
 
 pre-push:
   jobs:
     - name: leak scan (push)
       run: bash scripts/git-hooks/scan-push.sh
 
-    - name: dart format (workspace)
-      run: bash scripts/git-hooks/dart-format.sh --check
+    # The workspace form of the pre-commit lint: same config, whole package,
+    # so a violation outside the commits' staged paths cannot leak to CI.
+    - name: oxlint (workspace)
+      run: pnpm --dir mobile run lint

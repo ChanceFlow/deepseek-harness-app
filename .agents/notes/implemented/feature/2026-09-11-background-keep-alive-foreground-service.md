@@ -13,14 +13,14 @@ Status: implemented
 活动，这一代连接静默死亡，回前台只能等退避重连。
 
 通知中心已经把"后台回合跑完也能通知"写进契约
-（[通知中心](2026-08-20-notification-center.md)），但没有保活手段时，
+（[通知中心](../../../../docs/notes/flutter/feature/2026-08-20-notification-center.md)），但没有保活手段时，
 该契约在锁屏后不成立。
 
 ## Decision
 
 原生 `DshKeepAliveService`
-（[MainActivity](../../../../flutter/app/android/app/src/main/kotlin/com/deepseek/harness/app/MainActivity.kt)
-注册 `dsh/keep_alive` 通道）：`startForeground` + 低优先级常驻通知 +
+（[DshKeepAliveService.kt](../../../../mobile/modules/dsh-host-core/android/src/main/java/expo/modules/dshhostcore/keepalive/DshKeepAliveService.kt)
+与 `DshHostCoreModule` 暴露的 `startKeepAlive` / `stopKeepAlive`）：`startForeground` + 低优先级常驻通知 +
 `PARTIAL_WAKE_LOCK`。前台服务让进程不再进入 cached 状态，wake lock 让熄屏
 后 CPU 继续跑，socket 因此存活到回合结束。
 
@@ -30,11 +30,11 @@ Status: implemented
   `dataSync` 6h/24h 预算约束；`onTimeout` 仍保留为兜底。
 - **范围 = 有在飞的活**：纯谓词
   `sessionHasWorkInFlight`
-  （[working_sessions_fold.dart](../../../../flutter/app/lib/notifications/working_sessions_fold.dart)：
+  （[notification-fold.ts](../../../../mobile/src/domain/notification-fold.ts)：
   running 或等待用户的根会话）；`AppNotificationCenter` 只在该事实翻转时
-  发 `workInFlightChanges`；DI 的 `keepAliveCoordinatorProvider` 合并所有
+  发 `workInFlightChanges`；通知编排合并所有
   启用 backend 的事实驱动
-  [KeepAliveCoordinator](../../../../flutter/app/lib/platform/keep_alive_coordinator.dart)。
+  [keep-alive-coordinator.ts](../../../../mobile/src/notifications/keep-alive-coordinator.ts)。
   空闲锁屏不保活。
 - **去重 + 30s linger**：回合刚结束就来的下一轮（队列、目标循环）复用同
   一个 service，避免 Android 12+ 拒绝"后台启动前台服务"；启动被拒只记
@@ -47,7 +47,7 @@ Status: implemented
 ## Alternatives considered
 
 - **WorkManager / 前台服务**：在
-  [常驻工作通知](2026-08-29-ongoing-working-notifications.md) 里被否决，但
+  [常驻工作通知](../../../../docs/notes/flutter/feature/2026-08-29-ongoing-working-notifications.md) 里被否决，但
   那次否决只针对"可见性"需求——常驻通知不需要保活。现在需求是"执行保
   活"（锁屏后回合要跑完并通知），前提变了，故重新采纳 FGS，两条 note 并存
   交叉引用（部分取代）。
@@ -75,5 +75,5 @@ Status: implemented
   由 debug APK 构建验证。
 - 已知边界：Doze（设备静止且熄屏约 30 分钟后）仍会挂起网络；空闲重连窗口
   内仍可能出现"用已关闭 transport"的 `Client is already closed`，那是
-  [远程 mux 单下行](../bug-fix/2026-09-11-remote-mux-sole-downlink.md) 之外
+  [远程 mux 单下行](../../../../docs/notes/flutter/bug-fix/2026-09-11-remote-mux-sole-downlink.md) 之外
   的独立缺陷，未在本变更中处理。

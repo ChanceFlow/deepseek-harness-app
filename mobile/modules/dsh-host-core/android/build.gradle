@@ -1,0 +1,43 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.dshhostcore'
+version = '0.1.0'
+
+// SDK 58 modules opt into the v2 Gradle plugin, which is what wires the
+// module's runtime dependency and the app-side registration. The module
+// itself uses the classic Expo Modules API (`AsyncFunction`, `Function`,
+// `Events`, `OnCreate`, `OnDestroy`) because it needs the class-based
+// personalization that the annotation DSL does not expose: `OnNewIntent` for
+// warm notification taps and `OnDestroy` for tearing the socket/executor
+// state down. Classic and v2 modules coexist in one Gradle build (expo-crypto
+// ships one of each), so `v2 true` here is safe and keeps the library on the
+// same plugin path as the other SDK 58 modules.
+expoModule {
+  v2 true
+}
+
+android {
+  namespace "expo.modules.dshhostcore"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}
+
+dependencies {
+  // NotificationManagerCompat / ContextCompat. The Expo core exposes the same
+  // version as `api`, so the pin only makes the dependency explicit.
+  implementation 'androidx.core:core-ktx:1.17.0'
+
+  // Per-host trusted TLS HTTP + WebSocket. Pinned to the OkHttp version React
+  // Native 0.88.1 already resolves (`react-native/gradle/libs.versions.toml`
+  // `okhttp = "4.9.2"`); declaring 4.9.2 keeps this library from upgrading
+  // the app's whole networking stack, which 5.x would do through Gradle's
+  // highest-version conflict resolution.
+  implementation 'com.squareup.okhttp3:okhttp:4.9.2'
+
+  testImplementation 'junit:junit:4.13.2'
+}

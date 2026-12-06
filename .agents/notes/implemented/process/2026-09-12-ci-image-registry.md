@@ -28,7 +28,7 @@ container label's *name*; it cannot see what that name resolves to.
   for tag-or-digest pinning and notes that a digest-pinned image is never
   re-pulled; a digest also cannot be re-pointed the way a tag can.
 - **Both ends of the pin are checked.** The image writes its own build name to
-  `/etc/dsh-ci-image` ([docker/flutter-android.Dockerfile](../../../../docker/flutter-android.Dockerfile),
+  `/etc/dsh-ci-image` ([docker/rn-android.Dockerfile](../../../../docker/rn-android.Dockerfile),
   from the `IMAGE_VERSION` build arg); `gates_manifest.json` `ci.image_tag`
   states the build the repository expects; every toolchain job in both workflows
   compares the two before any gate runs. A label repointed at another image now

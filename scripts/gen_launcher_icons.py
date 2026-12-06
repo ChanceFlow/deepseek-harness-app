@@ -10,9 +10,9 @@ a 50x50 viewBox.  This script flattens the beziers, scanline-fills with the
 SVG nonzero winding rule at 4x supersampling, box-downsamples, and writes
 RGBA PNGs:
 
-  mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png
+  mobile/assets/android-res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png
       glyph box at 80% of canvas, centered — 48/72/96/144/192 px
-  mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher_foreground.png
+  mobile/assets/android-res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher_foreground.png
       glyph box at 60% of canvas, centered (inside the 66/108 adaptive
       safe zone) — 108/162/216/324/432 px
 
@@ -33,7 +33,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCE_SVG = REPO / "reference/deepseek-harness/apps/web/public/favicon.svg"
-RES_DIR = REPO / "flutter/app/android/app/src/main/res"
+RES_DIR = REPO / "mobile/assets/android-res"
 
 # legacy canvas px per density folder suffix
 DENSITY_LEGACY = {
@@ -314,8 +314,8 @@ def main(argv: list[str]) -> int:
     repo = REPO
     if "--repo" in argv:
         repo = Path(argv[argv.index("--repo") + 1]).resolve()
-    svg = repo / "reference/deepseek-harness/apps/web/public/favicon.svg"
-    res = repo / "flutter/app/android/app/src/main/res"
+    svg = SOURCE_SVG if repo == REPO else repo / "reference/deepseek-harness/apps/web/public/favicon.svg"
+    res = RES_DIR if repo == REPO else repo / "mobile/assets/android-res"
     if not svg.exists():
         print(f"missing {svg}", file=sys.stderr)
         return 1

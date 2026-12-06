@@ -1,5 +1,5 @@
-# APK release pipeline — builds the signed release APK on a GitHub-hosted
-# runner and publishes it as a GitHub Release attachment.
+# APK release pipeline — builds the signed release APKs on a GitHub-hosted
+# runner and publishes them as GitHub Release attachments.
 #
 # Distribution-channel gate (2026-08-22): this repo is the PUBLIC MIRROR of
 # the shared history; the internal forge is the single APK build channel and
@@ -21,9 +21,7 @@
 #                                            is the latest STABLE v* tag with
 #                                            its patch bumped (v0.0.2 -> 0.0.3)
 #   - artifacts:       dsh-android-<versionName>-<abi>.apk (+ .sha256 sidecar),
-#                      one per ABI (arm64-v8a, armeabi-v7a, x86_64), plus the
-#                      downloadable ASR runtime per ABI
-#                      (asr-runtime-<sherpaVersion>-<abi>-<lib>.so)
+#                      one per ABI (arm64-v8a, armeabi-v7a, x86_64)
 #   - release titles:  DSH Android <versionName>
 #   - dev channel:     rolling prerelease on the tag `dev` (no `v` prefix —
 #     deliberately outside the `v*` tag trigger); every dev build replaces
@@ -57,6 +55,10 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_GIT_STATUS: '1'
     steps:
       - name: Distribution channel gate
         id: gate
@@ -73,21 +75,32 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Checkout
+      - name: Checkout (with reference submodule)
         if: steps.gate.outputs.build == 'true'
         uses: actions/checkout@v4
         with:
           # The resolve step reads the latest stable v* tag to derive the
-          # next alpha version; a shallow clone has none.
+          # next alpha version; a shallow clone has none. The reference
+          # submodule is a build input: `pnpm install`'s postinstall
+          # regenerates the dsh client bundles from it.
           fetch-depth: 0
+          submodules: recursive
 
-      - name: Set up Flutter 3.47.1 stable
+      # The toolchain pin's source is the internal forge's ci.yaml
+      # (`node-version:` / `pnpm-version:` there); this mirror follows it.
+      - name: Set up pnpm 11.20.0
         if: steps.gate.outputs.build == 'true'
-        uses: subosito/flutter-action@v2
+        uses: pnpm/action-setup@v4
         with:
-          flutter-version: 3.47.1
-          channel: stable
-          cache: true
+          version: 11.20.0
+
+      - name: Set up Node 24.22.3
+        if: steps.gate.outputs.build == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
 
       - name: Set up JDK 17
         if: steps.gate.outputs.build == 'true'
@@ -95,6 +108,23 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Set up Android SDK
+        if: steps.gate.outputs.build == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        if: steps.gate.outputs.build == 'true'
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-37.0" \
+            "platforms;android-36" \
+            "build-tools;37.0.0" \
+            "build-tools;36.0.0" \
+            "ndk;27.1.12297006" \
+            "cmake;3.30.5"
 
       - name: Resolve version
         if: steps.gate.outputs.build == 'true'
@@ -120,7 +150,7 @@ jobs:
           # classifier as scripts/gen_release_notes.py): prerelease
           # versions report, stable versions are compiled out
           # (DSH_TELEMETRY_ENABLED=false folds the gate at compile time,
-          # so the AOT build tree-shakes the telemetry chain to zero
+          # so the release build tree-shakes the telemetry chain to zero
           # residue in stable APKs).
           if grep -qE -- '-(alpha|beta|rc|dev)[.]?[0-9]*$' <<< "$VERSION"; then
             echo "telemetry=true" >> "$GITHUB_OUTPUT"
@@ -128,33 +158,61 @@ jobs:
             echo "telemetry=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Pub get (workspace)
+      # The Android build define contract — the same set in the internal forge
+      # pipeline and in metadata/com.deepseek.harness.app.yml: DSH_BASE_URL is
+      # addressing, DSH_APP_VERSION is provenance, DSH_SOURCE_COMMIT/REPO name
+      # the tree the artifact came from, DSH_BUILD_NUMBER is the versionCode
+      # input, and DSH_TELEMETRY_ENABLED rides the channel (prerelease true,
+      # stable false). See .agents/notes/implemented/process/
+      # 2026-09-11-android-release-build-contract.md.
+      - name: Export build defines
         if: steps.gate.outputs.build == 'true'
-        working-directory: flutter
-        run: flutter pub get
+        run: |
+          set -eu
+          {
+            echo "DSH_BASE_URL=${{ inputs.dsh_base_url || 'http://127.0.0.1:3080' }}"
+            echo "DSH_APP_VERSION=${{ steps.ver.outputs.version }}"
+            echo "DSH_TELEMETRY_ENABLED=${{ steps.ver.outputs.telemetry }}"
+            echo "DSH_SOURCE_COMMIT=$GITHUB_SHA"
+            echo "DSH_SOURCE_REPO=$GITHUB_REPOSITORY"
+            echo "DSH_BUILD_NUMBER=$GITHUB_RUN_NUMBER"
+          } >> "$GITHUB_ENV"
 
-      - name: Analyze (fail before the slow build)
+      - name: Install dependencies
         if: steps.gate.outputs.build == 'true'
-        working-directory: flutter
-        run: flutter analyze
+        run: |
+          for attempt in 1 2 3; do
+            timeout 900 pnpm --dir mobile install --frozen-lockfile && exit 0
+            echo "pnpm install attempt $attempt stalled or failed; retrying"
+            sleep 5
+          done
+          exit 1
 
+      # A signed artifact is the one output that cannot be withdrawn once a
+      # user has installed it, so the release build runs the suite itself
+      # instead of trusting that CI passed on the same tree. The command is
+      # the same `pnpm --dir mobile run test` the merge gate's aggregate runs.
       - name: Test (the signed artifact must be green)
         if: steps.gate.outputs.build == 'true'
-        working-directory: flutter
         run: |
-          flutter test app/test packages/domain/test packages/network/test \
-            packages/harness_adapter/test packages/dev/test \
-            packages/asr/test
+          pnpm --dir mobile run test
 
-      # Android build define contract — the same set in the internal forge
-      # pipeline and in metadata/com.deepseek.harness.app.yml:
-      # cronetHttpNoPlay=true is mandatory, DSH_BASE_URL is addressing,
-      # DSH_APP_VERSION is provenance, and DSH_TELEMETRY_ENABLED rides the
-      # channel (prerelease true, stable false). See .agents/notes/implemented/
-      # process/2026-09-11-android-release-build-contract.md.
+      - name: Prebuild Android project
+        if: steps.gate.outputs.build == 'true'
+        run: pnpm --dir mobile exec expo prebuild --platform android --clean --no-install
+
+      # The native modules' own unit tests before packaging: a JUnit failure
+      # here must fail the release, not ship inside a signed APK.
+      - name: Gradle unit tests
+        if: steps.gate.outputs.build == 'true'
+        working-directory: mobile/android
+        run: ./gradlew --console=plain :dsh-host-core:testDebugUnitTest
+
+      # Per-ABI APKs: a universal release carries all three ABI copies of the
+      # native libraries. A phone installs exactly one ABI.
       - name: Build signed release APK
         if: steps.gate.outputs.build == 'true'
-        working-directory: flutter/app
+        working-directory: mobile/android
         env:
           DSH_KEYSTORE_FILE: ${{ runner.temp }}/dsh-release.keystore
           DSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -162,18 +220,7 @@ jobs:
           DSH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           printf '%s' "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > "$DSH_KEYSTORE_FILE"
-          # Per-ABI APKs: the universal release carried all three ABI copies
-          # of the native libraries (161 MB, of which 2 MB is not `lib/`).
-          flutter build apk --release --split-per-abi \
-            --dart-define=cronetHttpNoPlay=true \
-            --dart-define=DSH_BASE_URL="${{ inputs.dsh_base_url || 'http://127.0.0.1:3080' }}" \
-            --dart-define=DSH_APP_VERSION="${{ steps.ver.outputs.version }}" \
-            --dart-define=DSH_TELEMETRY_ENABLED="${{ steps.ver.outputs.telemetry }}" \
-            --dart-define=DSH_SOURCE_COMMIT="$GITHUB_SHA" \
-            --dart-define=DSH_SOURCE_REPO="$GITHUB_REPOSITORY" \
-            --dart-define=DSH_BUILD_NUMBER="$GITHUB_RUN_NUMBER" \
-            --build-name="${{ steps.ver.outputs.version }}" \
-            --build-number="$GITHUB_RUN_NUMBER"
+          ./gradlew --console=plain assembleRelease
           rm -f "$DSH_KEYSTORE_FILE"
 
       - name: Generate changelog
@@ -194,15 +241,14 @@ jobs:
       - name: Stage artifacts
         if: steps.gate.outputs.build == 'true'
         run: |
-          # Flutter names a split APK `app-<abi>-release.apk`
-          # (flutter_tools `android/gradle.dart` `_apkFilesFor`); a missing one
-          # is a hard error rather than a release with an ABI hole. The publish
+          # AGP names a split APK `app-<abi>-release.apk`; a missing one is a
+          # hard error rather than a release with an ABI hole. The publish
           # step uploads the whole directory.
           set -eu
-          OUT=flutter/app/build/app/outputs/flutter-apk
+          OUT=mobile/android/app/build/outputs/apk/release
           VERSION="${{ steps.ver.outputs.version }}"
           mkdir -p "$RUNNER_TEMP/artifacts"
-          for abi in arm64-v8a armeabi-v7a x86_64; do
+          for abi in armeabi-v7a arm64-v8a x86_64; do
             SRC="$OUT/app-$abi-release.apk"
             if [[ ! -f "$SRC" ]]; then
               echo "::error::missing split artifact $SRC"
@@ -212,28 +258,7 @@ jobs:
             cp "$SRC" "$RUNNER_TEMP/artifacts/$NAME"
             (cd "$RUNNER_TEMP/artifacts" && sha256sum "$NAME" > "$NAME.sha256")
           done
-
-          # The on-device ASR runtime is downloaded, not bundled: the APK
-          # excludes these libraries and the app fetches the pair matching its
-          # own ABI from this release (`packages/asr` AsrRuntimeManager, whose
-          # manifest pins the sizes and hashes regenerated from the same
-          # packages this step copies).
-          PUB="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev"
-          SHERPA="$(basename "$(ls -d "$PUB"/sherpa_onnx-* | head -1)")"
-          SHERPA="${SHERPA#sherpa_onnx-}"
-          for pair in \
-            "arm64-v8a:sherpa_onnx_android_arm64" \
-            "armeabi-v7a:sherpa_onnx_android_armeabi" \
-            "x86_64:sherpa_onnx_android_x86_64"; do
-            abi="${pair%%:*}"
-            pkg="${pair##*:}"
-            jni="$(ls -d "$PUB/$pkg"-*/android/src/main/jniLibs/"$abi" | head -1)"
-            for lib in libonnxruntime.so libsherpa-onnx-c-api.so; do
-              cp "$jni/$lib" "$RUNNER_TEMP/artifacts/asr-runtime-$SHERPA-$abi-$lib"
-            done
-          done
           ls -1 "$RUNNER_TEMP/artifacts"
-          echo "artifact=$RUNNER_TEMP/artifacts" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release
         if: steps.gate.outputs.build == 'true'

@@ -41,10 +41,23 @@ ROADMAP.md
 # workflows that name its label. Everything else dropped in there stays local.
 docker/*
 !docker/build-image.sh
-!docker/flutter-android.Dockerfile
+!docker/rn-android.Dockerfile
+
+# The Expo prebuild owns the generated native projects (mobile/.gitignore
+# mirrors this for the mobile package): they are rebuilt from app.config.ts and
+# the tracked config plugin in mobile/plugins/, never edited in place, so a
+# hand edit here would be invisible to the next `expo prebuild --clean`.
+mobile/android/
+mobile/ios/
+
+# A pnpm content-addressable store can land beside a project when the default
+# store is on another filesystem than the workspace (a container job mounts the
+# checkout). It is a cache, never an input: the image pins the store outside the
+# mounted tree (docker/rn-android.Dockerfile writes /root/.npmrc), and this line
+# keeps a stray one from ever being committed.
+.pnpm-store/
 .cursor/
 docs/mockups/
-docs/notes/
 docs/flutter-migration-analysis.md
 .agents/notes/implemented/process/*
 !.agents/notes/implemented/process/2026-08-21-shared-history-publish.md

@@ -31,7 +31,7 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\s*\)")
 EXTERNAL_RE = re.compile(r"^(https?://|mailto:)", re.IGNORECASE)
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
-SKIP_DIR_NAMES = {".git", ".dart_tool", ".gradle", "build"}
+SKIP_DIR_NAMES = {".git", ".dart_tool", ".gradle", "build", ".dsh-upstream", ".expo", "node_modules"}
 
 
 def load_scope() -> list[Path]:

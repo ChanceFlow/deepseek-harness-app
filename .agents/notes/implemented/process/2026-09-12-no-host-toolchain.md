@@ -26,11 +26,10 @@ machine's toolchain in the first place.
 - **The toolchain is deleted**: `~/tools/flutter-*`, `~/tools/jdk-*`,
   `~/tools/gradle-*`, `~/android-sdk`, `~/.gradle`, `~/.pub-cache` and
   `~/.dartServer` — 19 GB, leaving podman, the repository and the image.
-- **Two entry points replace it.**
+- **One entry point replaces it.**
   [scripts/container.sh](../../../../scripts/container.sh) runs any command in
   the image with the repository mounted at its own path and the working
-  directory preserved; [scripts/flutter.sh](../../../../scripts/flutter.sh) is
-  the same thing rooted at the pub workspace.
+  directory preserved.
 - **PATH itself is served from the image.** `~/.local/bin/flutter` and
   `~/.local/bin/dart` are shims (`~/.local/bin/container-tool`) that run the
   named tool in the image, mounting the project tree — or, outside it, the

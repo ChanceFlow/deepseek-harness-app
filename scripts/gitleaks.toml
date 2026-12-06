@@ -23,10 +23,9 @@ paths = [
     '''scripts/scan_leaks.py''',
     '''scripts/gitleaks.toml''',
     '''scripts/git-hooks/''',
-    # Machine-generated dependency manifest: package content hashes are
-    # legitimate 64-hex strings that collide with the FB page-token
-    # pattern in gitleaks' default ruleset.
-    '''flutter/pubspec.lock''',
+    # Machine-generated dependency manifest: package integrity hashes are
+    # legitimate base64/hex strings that can collide with default secret rules.
+    '''mobile/pnpm-lock.yaml''',
 ]
 # Demo credentials rendered inside design-shot fixtures. These are
 # deliberately fake values (the secret below is base64 of "secretKeyDemo")
